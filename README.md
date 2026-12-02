@@ -221,7 +221,7 @@ In consecutive video scenes, `@api[Old API]` and `@api[New API]` share the same 
 <details>
 <summary>Use the yomiyasu skill to rewrite a script</summary>
 
-`explain lint` only points out AI-style phrasing; it does not rewrite your script. To rewrite a script drafted by an AI agent before running `explain render`, use the [yomiyasu](https://github.com/nanaism/yomiyasu) Agent Skill. It is declared in `apm.yml` (pinned to v2.0.1), so [APM](https://github.com/microsoft/apm) deploys it to `.claude/skills/`:
+`explain lint` only points out AI-style phrasing; it does not rewrite your script. To rewrite a script drafted by an AI agent before running `explain render`, use the [yomiyasu](https://github.com/nanaism/yomiyasu) Agent Skill. It is declared in `apm.yml` (pinned to v3.4.1), so [APM](https://github.com/microsoft/apm) deploys it to `.claude/skills/`:
 
 ```sh
 apm install --frozen
