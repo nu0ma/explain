@@ -33,7 +33,7 @@
 import type { LintRule, LintWarning } from './yomiyasu.ts';
 import type { ProseRow } from './yomiyasu-extra.ts';
 
-type ExtraRule = (rows: readonly ProseRow[], found: readonly LintWarning[]) => LintWarning[];
+type ExtraRule = (rows: readonly ProseRow[]) => LintWarning[];
 
 const info = (line: number, rule: LintRule, message: string, suggestion: string, words?: readonly string[]): LintWarning =>
   words ? { line, rule, message, suggestion, severity: 'info', words } : { line, rule, message, suggestion, severity: 'info' };
@@ -152,7 +152,7 @@ export const renyoNoun: ExtraRule = (rows) => {
 };
 
 const AI_PHRASE_HEAD = /見立て|潜|招く|欠かせない存在|挙動を|なんよ|を[一-龥々]{2,}[。．]/;
-const AI_PHRASE_HEAD_V320 = /多岐に|求められて/;
+const AI_PARAGRAPH_ONLY_HEAD = /多岐に|求められて/;
 const AI_PARAGRAPH_ONLY: ReadonlySet<string> = new Set(['多岐にわたる', 'が求められている']);
 const AI_PERSON_WORDS = '人|者|員|士|医|さん|様|さま|氏|先生|医師|専門家|アナリスト|エコノミスト|記者|筆者|編集部|当社|弊社|同社|会社'
   + '|政府|当局|警察|検察|日銀|銀行|気象台|省|庁|局|都|府|県|市|区|町|村|国|自治体|委員会|協会|機関|大学|研究所'
@@ -195,10 +195,10 @@ function essentialHit(sentence: string): boolean {
   return now !== -1 && sentence.lastIndexOf('欠かせない存在') >= now + 2;
 }
 
-function aiPhraseWords(sentence: string, row: ProseRow, newOnly: boolean, words: string[]): void {
+function aiPhraseWords(sentence: string, row: ProseRow, paragraphFormsOnly: boolean, words: string[]): void {
   const kind = row.kind === 'quote' ? 'paragraph' : row.kind;
   for (const [name, re] of AI_PHRASE_FORMS) {
-    if (newOnly && !AI_PARAGRAPH_ONLY.has(name)) continue;
+    if (paragraphFormsOnly && !AI_PARAGRAPH_ONLY.has(name)) continue;
     if (words.includes(name)) continue;
     if (name === '欠かせない存在' && essentialHit(sentence)) {
       words.push(name);
@@ -220,7 +220,7 @@ export const aiPhrase: ExtraRule = (rows) => {
   for (const row of rows) {
     if (!AI_KINDS.has(row.kind)) continue;
     const head = AI_PHRASE_HEAD.test(row.raw);
-    if ((!head && !AI_PHRASE_HEAD_V320.test(row.raw)) || skippedTable(row)) continue;
+    if ((!head && !AI_PARAGRAPH_ONLY_HEAD.test(row.raw)) || skippedTable(row)) continue;
     const words: string[] = [];
     for (const [part] of scanText(visibleText(row)).matchAll(V220_SENTENCE)) {
       const sentence = part.trim();

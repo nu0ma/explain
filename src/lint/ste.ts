@@ -29,8 +29,8 @@ interface LintContext {
   boldLabelLines: number[];
   rows: ProseRow[];
   block: number;
-  plain: UnitLine[];
-  lastBlock: string[];
+  visibleLines: UnitLine[];
+  previousProseBlock: string[];
 }
 
 /** The result of linting a document, with what the score needs besides the warnings. */
@@ -88,18 +88,18 @@ export function lintDoc(doc: ParsedDoc): LintWarning[] {
 export function lintReport(doc: ParsedDoc): LintReport {
   const warnings: LintWarning[] = [];
   const ctx: LintContext = {
-    sentences: [], group: 0, metrics: { chars: 0, lines: 0, listLines: 0, bold: 0, prose: 0 }, boldLabelLines: [], rows: [], block: 0, plain: [], lastBlock: [],
+    sentences: [], group: 0, metrics: { chars: 0, lines: 0, listLines: 0, bold: 0, prose: 0 }, boldLabelLines: [], rows: [], block: 0, visibleLines: [], previousProseBlock: [],
   };
   const heading = (title: string, line: number, raw: string) => {
-    warnings.push(...checkEmoji(title, line), ...checkHeading(title, line, kikuBefore(ctx, line)), ...checkBold(raw, line));
+    warnings.push(...checkEmoji(title, line), ...checkHeading(title, line, linesBefore(ctx, line)), ...checkBold(raw, line));
     countPlain(raw, ctx.metrics);
     addRow(ctx, 'heading', line, raw, clean(title));
-    ctx.plain.push({ line, text: clean(title) });
-    ctx.lastBlock = [clean(title)];
+    ctx.visibleLines.push({ line, text: clean(title) });
+    ctx.previousProseBlock = [clean(title)];
   };
   const lintBlocks = (blocks: readonly Block[]) => {
     for (const b of blocks) {
-      if (b.type !== 'md') ctx.lastBlock = [];
+      if (b.type !== 'md') ctx.previousProseBlock = [];
       if (b.type !== 'md' && b.lang !== 'callout') continue;
       const start = b.type === 'md' ? b.line : b.line + 1;
       lintMarkdown(b.text, start, warnings, ctx);
@@ -126,10 +126,10 @@ function addRow(ctx: LintContext, kind: ProseRow['kind'], line: number, raw: str
   ctx.rows.push({ line, kind, raw, text, block: ctx.block });
 }
 
-function kikuBefore(ctx: LintContext, line: number): () => string[] {
+function linesBefore(ctx: LintContext, line: number): () => string[] {
   return () => {
-    const i = ctx.plain.findLastIndex((p) => p.line < line);
-    return ctx.plain.slice(Math.max(0, i - 2), i + 1).map((p) => p.text);
+    const i = ctx.visibleLines.findLastIndex((p) => p.line < line);
+    return ctx.visibleLines.slice(Math.max(0, i - 2), i + 1).map((p) => p.text);
   };
 }
 
@@ -191,9 +191,9 @@ function lintMarkdown(text: string, startLine: number, out: LintWarning[], ctx: 
   let unit: (UnitLine & { kind: string; raw: string; before: string })[] = [];
   const flushUnit = () => {
     if (!unit.length) return;
-    const context = unitContext(unit, ctx.lastBlock);
-    for (const { line, text, raw, before } of unit) out.push(...checkLine(text, line, { ...context.get(line), raw, before, kikuBefore: kikuBefore(ctx, line) }));
-    ctx.lastBlock = unit[0].kind === 'quote' ? [] : unit.map((u) => u.text);
+    const context = unitContext(unit, ctx.previousProseBlock);
+    for (const { line, text, raw, before } of unit) out.push(...checkLine(text, line, { ...context.get(line), raw, before, linesBefore: linesBefore(ctx, line) }));
+    ctx.previousProseBlock = unit[0].kind === 'quote' ? [] : unit.map((u) => u.text);
     unit = [];
   };
   // Each list item is a unit of its own, as in yomiyasu.
@@ -215,10 +215,10 @@ function lintMarkdown(text: string, startLine: number, out: LintWarning[], ctx: 
       if (/<\/(div|svg|table|details|figure)>\s*$/i.test(t)) inHtml = false;
       before = '';
       flushUnit();
-      ctx.lastBlock = [];
+      ctx.previousProseBlock = [];
       return flush();
     }
-    if (t && clean(t).trim()) ctx.plain.push({ line, text: clean(t) });
+    if (t && clean(t).trim()) ctx.visibleLines.push({ line, text: clean(t) });
     if (t) out.push(...checkEmoji(t.replace(/`[^`]*`/g, '').replace(/\]\([^)]*\)|https?:\/\/\S+/g, ''), line));
     const marker = raw.match(/^\s*(?:[-*+]|\d+[.)])\s+/);
     if (marker) listIndent = marker[0].length;
@@ -228,10 +228,10 @@ function lintMarkdown(text: string, startLine: number, out: LintWarning[], ctx: 
     collectSentences(raw, line, ctx, continuation);
     if (/^#{1,6}\s/.test(t)) {
       flushUnit();
-      out.push(...checkHeading(t, line, kikuBefore(ctx, line)));
+      out.push(...checkHeading(t, line, linesBefore(ctx, line)));
       addRow(ctx, 'heading', line, raw, clean(t.replace(/^#{1,6}\s+/, '')));
       before = clean(t.replace(/^#{1,6}\s+/, ''));
-      ctx.lastBlock = [before];
+      ctx.previousProseBlock = [before];
     }
     if (!t || /^#{1,6}\s/.test(t) || /^[-*_]{3,}$/.test(t)) {
       ctx.block++;
@@ -243,14 +243,14 @@ function lintMarkdown(text: string, startLine: number, out: LintWarning[], ctx: 
       ctx.block++;
       before = '';
       flushUnit();
-      ctx.lastBlock = [];
+      ctx.previousProseBlock = [];
       return flush();
     }
     const guess = GUESS.test(t);
     if (t.startsWith('|')) {
       before = '';
       flushUnit();
-      ctx.lastBlock = [];
+      ctx.previousProseBlock = [];
       flush();
       if (/^\|?[\s:|-]+\|?$/.test(t)) return;
       addRow(ctx, 'table', line, raw, clean(t));

@@ -134,14 +134,16 @@ export interface LineContext {
   /** Characters dropped after the end of a sentence besides the decoration (closing brackets, arrows, unpaired closing quotes). */
   closers?: string;
   /** The sentences of the line with quotes masked across the unit, each with the sentence after it in the unit. */
-  contexts?: readonly (readonly [string, string])[];
+  contexts?: readonly SentenceWithNext[];
   /** The sentence before the given text of this line (for 「〜のは、A、B、C。」), looking back into the previous block. */
   previous?: (before: string) => string;
   /** The line with inline code as Ｘ, and its sentences as in `contexts`, when it has code (for 「〜のは、A、B、C。」). */
-  cleft?: { text: string; contexts: readonly (readonly [string, string])[] };
+  cleft?: { text: string; contexts: readonly SentenceWithNext[] };
   /** Up to three lines of text before this line in the document (for the literal 「効く」). */
-  kikuBefore?: () => readonly string[];
+  linesBefore?: () => readonly string[];
 }
+
+type SentenceWithNext = readonly [sentence: string, following: string];
 
 /** A `**` pair that does not render as bold, with a suggested fix (`suggest` is '' when none). */
 export interface BoldProblem {
@@ -184,9 +186,11 @@ function charBefore(text: string, position: number): string {
 
 const isDecoration = (ch: string): boolean => SPACE.test(ch) || END_DECORATION_CHAR.test(ch);
 
+const OPENING_BRACKET_LOOKBACK = 256;
+
 function bracketOpensSentence(text: string, position: number, closer: string): boolean {
   const opener = END_BRACKETS[closer];
-  const floor = Math.max(0, position - 256);
+  const floor = Math.max(0, position - OPENING_BRACKET_LOOKBACK);
   let depth = 0;
   let index = position;
   while (index > floor) {
@@ -354,19 +358,23 @@ export const TRANSLATED_TERMS: readonly Pattern[] = Object.freeze([
 
 const MOMENT_ABSTRACT = '(?:品質|価値|信頼|指標|意味|目的|本質|理解|学び|成長|可能性|魅力|違い|良さ|大切さ|重要性'
   + '|情熱|やる気|モチベーション|創造性|(?<!お)それ)(?:は|が|も)';
-const MOMENT = new RegExp('(?:手|目|口|耳)にした瞬間'
-  + '|(?:目的|目標|ゴール|指標|手段)にした瞬間|(?:優先|目指|追求|追い求め)した瞬間'
-  + `|(?:^|(?<=[。．！？!?]))(?:(?!のは)[^。．！？!?])*?した瞬間(?:だった|でした)(?=${END_DECORATION_RUN}(?:[。．！？!?」』）)]|$))`
-  + '|した瞬間(?:に|から)?(?:は|も)?[、，,]?'
-  + '(?:(?:わか|分か)(?:る|り|った|ら)|悟|実感|確信|理解(?:する|した|でき)|崩れ|崩壊)'
-  + '|した瞬間(?:に|から)?(?:は|も)?[、，,]?[^、，,。！？!?]{0,40}?'
+const MOMENT_OF_SENSING = '(?:手|目|口|耳)にした瞬間';
+const MOMENT_OF_AIMING = '(?:目的|目標|ゴール|指標|手段)にした瞬間|(?:優先|目指|追求|追い求め)した瞬間';
+const MOMENT_AS_PREDICATE = `(?:^|(?<=[。．！？!?]))(?:(?!のは)[^。．！？!?])*?した瞬間(?:だった|でした)(?=${END_DECORATION_RUN}(?:[。．！？!?」』）)]|$))`;
+const MOMENT_THEN = 'した瞬間(?:に|から)?(?:は|も)?[、，,]?';
+const MOMENT_THEN_REALIZED = `${MOMENT_THEN}(?:(?:わか|分か)(?:る|り|った|ら)|悟|実感|確信|理解(?:する|した|でき)|崩れ|崩壊)`;
+const MOMENT_THEN_TRANSFORMED = `${MOMENT_THEN}[^、，,。！？!?]{0,40}?`
   + `(?:${MOMENT_ABSTRACT}|全滅|台無し|無意味|色あせ|色褪せ|虜|魅了|心を奪`
   + '|(?:世界|景色|人生|価値観|見え方)が(?:一変|変わ)'
-  + '|(?:すべて|全て|何もかも)が?(?:変わ|動き出|始ま|一変|つなが|繋が|報われ|輝))', 'u');
+  + '|(?:すべて|全て|何もかも)が?(?:変わ|動き出|始ま|一変|つなが|繋が|報われ|輝))';
+const MOMENT = new RegExp(
+  [MOMENT_OF_SENSING, MOMENT_OF_AIMING, MOMENT_AS_PREDICATE, MOMENT_THEN_REALIZED, MOMENT_THEN_TRANSFORMED].join('|'),
+  'u',
+);
 
 const KIKU = /効[かきくけいた]/;
 const KIKU_END = '。．！？!?';
-const KIKU_LITERAL_NEAR = '薬|剤|(?<=[0-9０-９数一二三四五六])錠|抗生物質|ワクチン|注射|点滴|麻酔|湿布|漢方|治療|鍼|ツボ|マッサージ|サプリメント|サプリ'
+const KIKU_LITERAL_ANYWHERE = '薬|剤|(?<=[0-9０-９数一二三四五六])錠|抗生物質|ワクチン|注射|点滴|麻酔|湿布|漢方|治療|鍼|ツボ|マッサージ|サプリメント|サプリ'
   + '|服用|服薬|内服|接種|症状|頭痛|腰痛|肩こり|肩凝り|花粉症|風邪|二日酔い|鼻炎|乾燥肌|肌荒れ|便秘|むくみ|筋肉痛|痛み'
   + '|日焼け止め|保湿|肥料|カフェイン|コーヒー|アルコール|酒|(?<!気の)毒'
   + '|冷房|暖房|エアコン|クーラー|ヒーター|空調|除湿|床暖房|床暖|ストーブ|冷蔵|冷凍|扇風機|冷え|入浴|湯船|風呂|温泉'
@@ -375,15 +383,16 @@ const KIKU_LITERAL_NEAR = '薬|剤|(?<=[0-9０-９数一二三四五六])錠|抗
   + '|生姜|ショウガ|山椒|唐辛子|七味|柚子|ハーブ|ミント|にんにく|ニンニク|レモン|炭酸'
   + '|隠し味|酸味|辛味|辛み|辛さ|甘さ|甘み|甘味|酸っぱさ|苦味|苦み|旨味|うま味|風味|香り(?!づけ|付け)|味付け|味つけ'
   + '|(?<![一-龥々])味';
-const KIKU_LITERAL = `${KIKU_LITERAL_NEAR}|(?<![A-Za-z])(?:ABS|JIT)|キャッシュ|インデックス|圧縮|最適化|プリフェッチ|チューニング|設定の変更|設定変更`;
+const KIKU_LITERAL_ONLY_AS_SUBJECT = '(?<![A-Za-z])(?:ABS|JIT)|キャッシュ|インデックス|圧縮|最適化|プリフェッチ|チューニング|設定の変更|設定変更';
+const KIKU_LITERAL_SUBJECT = `${KIKU_LITERAL_ANYWHERE}|${KIKU_LITERAL_ONLY_AS_SUBJECT}`;
 const KIKU_CONTEXT = '飲んで|飲んだ|飲む|飲め|飲み(?:始め|はじめ|続け)|飲ませ|飲み物|飲み方|食後|食前|就寝前|用法|用量|効き目は個人差|個人差';
 const KIKU_ABSTRACT = '(?:見直し|工夫|改善|施策|対策|習慣|仕組み|しくみ|積み重ね|経験|努力|ルール|変更'
   + '|取り組み|取組み|修正|調整|改修|方針|戦略|準備|練習|勉強|投資|配慮)';
 const KIKU_STOP = `、，,${KIKU_END}`;
 const KIKU_RE = {
-  literalSubject: new RegExp(`(?:${KIKU_LITERAL})(?:(?:が|は|も|こそ|の|に|って|として)[、，,]?|[、，,])[^${KIKU_STOP}を]{0,10}$`),
+  literalSubject: new RegExp(`(?:${KIKU_LITERAL_SUBJECT})(?:(?:が|は|も|こそ|の|に|って|として)[、，,]?|[、，,])[^${KIKU_STOP}を]{0,10}$`),
   idiom: /(?:融通|小回り|応用|機転|睨み|にらみ|潰し|つぶし|保存|無理|ごまかし|誤魔化し|押し|抑え|見通し|見晴らし|保険|割引|学割|(?<![一-龥々])(?:気|目|鼻|口|顔|腕|足))[がのはもを](?:よく|地味に|じわじわ)?$/,
-  v210: /(?:地味に|よく|じわじわ)$/,
+  metaphorAdverbJustBefore: /(?:地味に|よく|じわじわ)$/,
   negation: /^(?:か|きませ|けな|けませ|いて(?:い)?な|いていませ|いてませ|いてこ|いてきませ|いてくれ(?:な|ませ)|き(?:始め|はじめ)(?:な|ませ)|き出さ)/,
   abstractSubject: new RegExp(`${KIKU_ABSTRACT}(?:し?(?:た|ておいた|ていた)(?:の|こと))?(?:が|は|も|こそ|から)[、，,]?[^${KIKU_STOP}]{0,12}$`),
   verb: /^(?:く|き(?!目)|け|い[てた])/,
@@ -391,7 +400,7 @@ const KIKU_RE = {
   effect: /^き目(?:が|は|も)(?:出|表れ|現れ|あらわれ)/,
   gradual: /^(?:いて(?:く[るれ]|き[たてまそ])|き(?:始め|はじめ|出[しすせ]))/,
   adverb: /(?:後から|あとから|後々|あとあと|徐々に|次第に|じわりと|じんわりと?|じわじわと|ジワジワと?|じわっと|後で|あとで|後になって|あとになって)$/,
-  contextNear: new RegExp(`(?:${KIKU_LITERAL_NEAR}|${KIKU_CONTEXT})(?![一-龥々ァ-ヴーA-Za-z])`),
+  contextNear: new RegExp(`(?:${KIKU_LITERAL_ANYWHERE}|${KIKU_CONTEXT})(?![一-龥々ァ-ヴーA-Za-z])`),
   timing: /(?:[0-9０-９]+|数|半)\s*(?:分|時間)(?:間)?(?=ほど|くらい|ぐらい|程度|後|以内|経|たつ|たっ|で|もすると|もしないうち)/,
   sentence: new RegExp(`[^${KIKU_END}]+[${KIKU_END}]*|[${KIKU_END}]+`, 'g'),
 };
@@ -407,7 +416,7 @@ function kikuMetaphor(text: string, before: () => readonly string[]): boolean {
       const prefix = sentence.slice(Math.max(0, start - 48), start);
       const suffix = sentence.slice(start + 1, start + 13);
       if (KIKU_RE.idiom.test(prefix) || KIKU_RE.literalSubject.test(prefix)) continue;
-      if (KIKU_RE.v210.test(prefix)) return true;
+      if (KIKU_RE.metaphorAdverbJustBefore.test(prefix)) return true;
       if (KIKU_RE.negation.test(suffix)) continue;
       if (KIKU_RE.verb.test(suffix) && KIKU_RE.abstractSubject.test(prefix)) return true;
       if (KIKU_RE.effect.test(suffix) && KIKU_RE.effectOwner.test(prefix)) return true;
@@ -452,7 +461,7 @@ export const METAPHOR_VERBS: readonly (Pattern & { fix?: string })[] = Object.fr
 
 const OVERSTATEMENT = /とも?(?:言|い)(?:い切|いき)?っても(?:過言|言い過ぎ|言いすぎ|いいすぎ)(?:では(?:ありません|ない)|じゃ(?:ありません|ない))(?:です)?(?:でしょう|だろう|かもしれ(?:ません|ない)|と(?:思|おも)(?:います|う)|ね|よ)?(?:[（(][^）)]*[）)])?[。！？!?]?$/;
 
-export const FILLERS: readonly (Pattern & { keep?: string })[] = Object.freeze([
+export const FILLERS: readonly (Pattern & { endAnchored?: true; keep?: string })[] = Object.freeze([
   { re: /^(まず|ここで)?(重要|大切|大事)なのは、?/, label: '前置フィラー「重要なのは」' },
   { re: /^結論から(言|い)(う|い|え)|^結論から申し上げ/, label: '前置フィラー「結論から言うと」' },
   { re: /^正直に言うと、?/, label: '前置フィラー「正直に言うと」' },
@@ -460,23 +469,26 @@ export const FILLERS: readonly (Pattern & { keep?: string })[] = Object.freeze([
   { re: /^避けたいのは、?/, label: '前置フィラー「避けたいのは」' },
   { re: /^ポイントは、/, label: '前置フィラー「ポイントは、」' },
   { re: /見落とされがち|面白いのはここ|まさにそこがポイント/, label: '自己ラベル「見落とされがち」など' },
-  { re: /いかがでした(でしょうか|か)?[？?。]?$/, label: '定型クロージング「いかがでしたでしょうか」', keep: 'メールや手紙の結びの挨拶なら残してよい' },
+  { re: /いかがでした(でしょうか|か)?[？?。]?$/, endAnchored: true, label: '定型クロージング「いかがでしたでしょうか」', keep: 'メールや手紙の結びの挨拶なら残してよい' },
   { re: /ぜひ(?:参考にして|試して|活用して)(?:みて)?ください[！!。]?/, label: '定型クロージング「ぜひ〜してみてください」', keep: '書き手が実際に勧めている内容なら残してよい' },
   {
     re: /参考に(なれ|な)ば幸い|お役に立て(れ)?ば幸い|ぜひご(活用|参考に)ください|まずは小さく(始め|はじめ)(?:ましょう|てみましょう|てください|てみてください|てみませんか|て(?:みて)?はいかが(?:ですか|でしょうか)|る(?:ことが(?:大切|大事|重要)|のがおすすめ)です)[。！？!?]?$/,
+    endAnchored: true,
     label: '定型クロージング「参考になれば幸いです」など',
     keep: 'メールや手紙の結びの挨拶や、書き手が実際に勧めている内容なら残してよい',
   },
   { re: /に(?:他|ほか)なりません/, label: '過剰な自己ラベリング「〜に他なりません」' },
   { re: /^ご質問ありがとうございます/, label: 'チャット応答の名残「ご質問ありがとうございます」', keep: 'チャットやメールの返信そのものなら残してよい' },
-  { re: /見ていきましょう[。！!]?$|深掘りしていきます/, label: '定型導入「それでは見ていきましょう」など' },
+  { re: /見ていきましょう[。！!]?$|深掘りしていきます/, endAnchored: true, label: '定型導入「それでは見ていきましょう」など' },
   {
     re: /^(必要なら|ご希望があれば|よろしければ)、?(次に|続けて|この後(?!の))[^。！？!?]*(?:ます|ましょう)(?:か|よ|ね|よね)?(?:（[^。！？!?（）]*）)?[。！？!?]?$/,
+    endAnchored: true,
     label: 'チャット応答の名残「必要なら次に〜します」',
     keep: '書き手が読み手に実際に申し出ている案内なら残してよい',
   },
   {
     re: OVERSTATEMENT,
+    endAnchored: true,
     label: '文末の付け足し「〜と言っても過言ではありません」',
     keep: '事実を淡々と書く。裏付けのある事実の強調や、引用・会話・表現そのものへの言及なら残してよい',
   },
@@ -543,27 +555,32 @@ const WH_QUESTION = /なぜ|どうして(?!も)|どのよう(?:に|な)|いつ(?
 
 const CLEFT_HEAD = '^(?<head>[^。！？!?]{0,60}?(?:[るたいうくすつぬむぶぐ]|な|[んい]だ))のは、';
 const CLEFT_NOUN_END = '(?:[一-龥々〆ヵヶァ-ヴーｦ-ﾟA-Za-z0-9０-９Ａ-Ｚａ-ｚ%％さ]|(?<!の)み)';
-const CLEFT_COMMA_ITEM = `(?:(?!から|より)[^、，,・。！？!?「」『』（）()\\[\\]\\sをがはにでへ]){0,14}(?:${CLEFT_NOUN_END}|もの|こと|[しきれえげぎちせ]|(?<!ばか)り)`;
-const CLEFT_MIXED_ITEM = `(?:(?!から|より|および)[^、，,・。！？!?「」『』（）()\\[\\]\\sをがはにでへとや]){0,14}(?:${CLEFT_NOUN_END}|もの)`;
+const CLEFT_COMMA_LIST_ITEM = `(?:(?!から|より)[^、，,・。！？!?「」『』（）()\\[\\]\\sをがはにでへ]){0,14}(?:${CLEFT_NOUN_END}|もの|こと|[しきれえげぎちせ]|(?<!ばか)り)`;
+const CLEFT_JOINED_ITEM = `(?:(?!から|より|および)[^、，,・。！？!?「」『』（）()\\[\\]\\sをがはにでへとや]){0,14}(?:${CLEFT_NOUN_END}|もの)`;
 const CLEFT_TAIL = '(?:など|の[0-9０-９一二三四五六七八九十]+[つ点])?[。！!]?$';
-const CLEFT_COMMA = new RegExp(`${CLEFT_HEAD}${CLEFT_COMMA_ITEM}(?:[、，・]${CLEFT_COMMA_ITEM}){2,}${CLEFT_TAIL}`);
-const CLEFT_MIXED = new RegExp(`${CLEFT_HEAD}(?<items>${CLEFT_MIXED_ITEM}(?:(?:[、，・]|と|や|および)${CLEFT_MIXED_ITEM})+)${CLEFT_TAIL}`);
+const CLEFT_THREE_COMMA_ITEMS = new RegExp(`${CLEFT_HEAD}${CLEFT_COMMA_LIST_ITEM}(?:[、，・]${CLEFT_COMMA_LIST_ITEM}){2,}${CLEFT_TAIL}`);
+const CLEFT_JOINED_ITEMS = new RegExp(`${CLEFT_HEAD}(?<items>${CLEFT_JOINED_ITEM}(?:(?:[、，・]|と|や|および)${CLEFT_JOINED_ITEM})+)${CLEFT_TAIL}`);
 const CLEFT_JOINER = /[とや]|および/g;
 const CLEFT_STEM = /[一-龥々〆ヵヶ]+(?=[ぁ-ん]*$)/;
 const CLEFT_STOPS = '。！？!?';
 
+function isSingleNounPhrase(items: string, joiners: readonly RegExpExecArray[]): boolean {
+  if (joiners.length !== 1 || /[、，・]/.test(items)) return false;
+  const [joiner] = joiners;
+  return items.slice(joiner.index + joiner[0].length).includes('の');
+}
+
 function cleftHead(sentence: string): string | null {
   if (!sentence.includes('のは、')) return null;
   const s = sentence.replace(/\s{2,}/g, 'Ｘ').replace(/\s/g, '');
-  const comma = s.match(CLEFT_COMMA);
-  if (comma) return comma.groups?.head ?? '';
-  const mixed = s.match(CLEFT_MIXED);
-  if (!mixed?.groups) return null;
-  const items = mixed.groups.items;
+  const commaItems = s.match(CLEFT_THREE_COMMA_ITEMS);
+  if (commaItems) return commaItems.groups?.head ?? '';
+  const joinedItems = s.match(CLEFT_JOINED_ITEMS);
+  if (!joinedItems?.groups) return null;
+  const items = joinedItems.groups.items;
   const joiners = [...items.matchAll(CLEFT_JOINER)];
-  if (!joiners.length) return null;
-  if (joiners.length === 1 && !/[、，・]/.test(items) && items.slice(joiners[0].index + joiners[0][0].length).includes('の')) return null;
-  return mixed.groups.head;
+  if (!joiners.length || isSingleNounPhrase(items, joiners)) return null;
+  return joinedItems.groups.head;
 }
 
 function cleftPremise(head: string, previous: string): boolean {
@@ -573,7 +590,7 @@ function cleftPremise(head: string, previous: string): boolean {
   return !!stem && [...stem[0]].some((ch) => previous.includes(ch));
 }
 
-function cleftJoin(texts: readonly string[], text: string): string {
+function prependUntilTwoSentenceEnds(texts: readonly string[], text: string): string {
   const stops = (s: string) => [...s].filter((ch) => CLEFT_STOPS.includes(ch)).length;
   let marks = stops(text);
   for (let i = texts.length - 1; i >= 0 && marks < 2; i--) {
@@ -584,7 +601,7 @@ function cleftJoin(texts: readonly string[], text: string): string {
   return text;
 }
 
-function hasCleftListEnding(contexts: readonly (readonly [string, string])[], lineSentences: readonly string[], ctx: LineContext): boolean {
+function hasCleftListEnding(contexts: readonly SentenceWithNext[], lineSentences: readonly string[], ctx: LineContext): boolean {
   for (const [index, [sentence, following]] of contexts.entries()) {
     if (following && !/[。！!]$/.test(sentence)) continue;
     let head = cleftHead(sentence);
@@ -693,7 +710,7 @@ function checkDash(raw: string, line: number): LintWarning[] {
 
 const linkText = (raw: string): string => raw.replace(/`[^`]*`/g, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\]\([^)]*\)/g, ']').replace(/[*_]{1,3}/g, '');
 
-function checkVocabulary(text: string, line: number, kikuBefore: () => readonly string[] = () => []): LintWarning[] {
+function checkVocabulary(text: string, line: number, linesBefore: () => readonly string[] = () => []): LintWarning[] {
   const out: LintWarning[] = [];
   const words = [...SLOP_WORDS.filter((w) => text.includes(w)), ...SLOP_WORD_PATTERNS.filter(({ re }) => re.test(text)).map(({ label }) => label)];
   for (const word of words) out.push(warn(line, 'slop-word', `AI の文章に多い語「${word}」`, DO.slop));
@@ -707,7 +724,7 @@ function checkVocabulary(text: string, line: number, kikuBefore: () => readonly 
       continue;
     }
     const m = text.match(re);
-    if (!m || (label === KIKU_LABEL && !kikuMetaphor(text, kikuBefore))) continue;
+    if (!m || (label === KIKU_LABEL && !kikuMetaphor(text, linesBefore))) continue;
     if (label === KOWARERU && m.index !== undefined) kowareru = [m.index, m.index + m[0].length];
     out.push(warn(line, 'metaphor-verb', `${label}：「${m[0]}」`, fix ?? DO.metaphor));
   }
@@ -745,18 +762,23 @@ export function checkLine(text: string, line: number, ctx: LineContext = {}): Li
   if (/[：:]$/.test(raw) && !/^:{3,}$/.test(raw) && !text.startsWith('http')) {
     out.push(warn(line, 'trailing-colon', '文末がコロン（：）です', 'ラベルと値の対応に要るか確かめ、ただの前置きなら句点（。）で終える'));
   }
-  out.push(...checkVocabulary(text, line, ctx.kikuBefore));
-  for (const label of new Set(TRANSLATED_TERMS.filter(({ re }) => re.test(text)).map(({ label }) => label))) {
-    out.push(warn(line, 'translated-term', `英語の直訳${label}`, DO.translated));
+  out.push(...checkVocabulary(text, line, ctx.linesBefore));
+  const translated = new Map<string, string[]>();
+  for (const { re, label } of TRANSLATED_TERMS) {
+    const m = re.exec(text);
+    if (m) translated.set(label, [...(translated.get(label) ?? []), m[0]]);
+  }
+  for (const [label, matched] of translated) {
+    out.push({ ...warn(line, 'translated-term', `英語の直訳${label}`, DO.translated), words: matched });
   }
   const sentences = sentencesOf(text);
   const contexts = ctx.contexts ?? sentencesOf(maskQuoted(text)).map((s, i, all) => [s, all[i + 1] ?? ''] as const);
   let cores: string[] | null = null;
   let contextCores: string[] | null = null;
-  for (const { re, label, keep } of FILLERS) {
+  for (const { re, endAnchored, label, keep } of FILLERS) {
     let candidates: readonly string[] = sentences;
     if (re === OVERSTATEMENT) candidates = contextCores ??= withUndecorated(contexts.map(([s]) => s), closers);
-    else if (re.source.includes('$')) candidates = cores ??= withUndecorated(sentences, closers);
+    else if (endAnchored) candidates = cores ??= withUndecorated(sentences, closers);
     if (candidates.some((s) => re.test(s))) out.push(warn(line, 'filler', label, keep ? `${DO.filler}。${keep}` : DO.filler));
   }
   for (const { re, rule, message, suggestion } of INFO_SENTENCES) {
@@ -814,21 +836,21 @@ export function unitContext(lines: readonly UnitLine[], previousBlock: readonly 
   const cleft = lines.some((l) => l.cleft !== undefined) ? sentenceContexts(lines.map((l) => l.cleft ?? l.text)) : null;
   lines.forEach((l, i) => {
     const previous = (before: string): string => {
-      const text = cleftJoin(lines.slice(0, i).map((x) => x.text), before);
+      const text = prependUntilTwoSentenceEnds(lines.slice(0, i).map((x) => x.text), before);
       const end = Math.max(...[...CLEFT_STOPS].map((mark) => text.lastIndexOf(mark)));
       if (end >= 0) return lastSentence(text.slice(0, end + 1));
-      return previousBlock.length ? lastSentence(cleftJoin(previousBlock, '')) : '';
+      return previousBlock.length ? lastSentence(prependUntilTwoSentenceEnds(previousBlock, '')) : '';
     };
     update(l.line, { closers: closers[i], contexts: contexts[i], previous });
     if (cleft && l.cleft !== undefined) update(l.line, { cleft: { text: l.cleft, contexts: cleft[i] } });
     for (const [s, following] of contexts[i]) {
-      if (hasInstructionResidue(s, following) || hasInstructionResidueCore(s, following, closers[i])) update(l.line, { residue: true });
+      if (hasInstructionResidue(s, following) || hasInstructionResidueUndecorated(s, following, closers[i])) update(l.line, { residue: true });
     }
   });
   return out;
 }
 
-function sentenceContexts(texts: readonly string[]): [string, string][][] {
+function sentenceContexts(texts: readonly string[]): SentenceWithNext[][] {
   const masked = maskQuoted(texts.join('\n'));
   let offset = 0;
   const perLine = texts.map((t) => {
@@ -848,7 +870,7 @@ function hasInstructionResidue(sentence: string, following: string): boolean {
   return !(READER_SCOPE.test(sentence) || SCOPE_REFERENCE.test(sentence) || SCOPE_REFERENCE.test(following));
 }
 
-function hasInstructionResidueCore(sentence: string, following: string, closers: string): boolean {
+function hasInstructionResidueUndecorated(sentence: string, following: string, closers: string): boolean {
   const core = stripEndDecoration(sentence, closers);
   if (core !== sentence && hasInstructionResidue(core, following)) return true;
   const pieces = decorationBreaks(sentence);
@@ -863,7 +885,7 @@ export function checkEmoji(raw: string, line: number): LintWarning[] {
   return found.length ? [warn(line, 'emoji', `絵文字（${found.slice(0, 3).join(' ')}）があります`, '飾りを外し、言葉で書く')] : [];
 }
 
-export function checkHeading(text: string, line: number, kikuBefore?: () => readonly string[]): LintWarning[] {
+export function checkHeading(text: string, line: number, linesBefore?: () => readonly string[]): LintWarning[] {
   const plain = text.replace(/^\s*#{1,6}\s*/, '').replace(/`[^`]*`/g, '').replace(/[*_]{1,3}/g, '').trim();
   const out = checkDash(plain, line);
   if (/とは[：:]/.test(plain)) {
@@ -873,7 +895,7 @@ export function checkHeading(text: string, line: number, kikuBefore?: () => read
     out.push(warn(line, 'summary-heading', '短い文書に「まとめ」「おわりに」の見出しがあります', '本文の繰り返しなら削る。新しい情報や結論の絞り込み、数値を担うなら残す', 'info'));
   }
   if (REDUNDANT_BRACKET.test(plain)) out.push(warn(line, 'redundant-bracket', '見出しに情報の増えない補足のかっこがあります', 'かっこを削る'));
-  out.push(...checkVocabulary(plain, line, kikuBefore));
+  out.push(...checkVocabulary(plain, line, linesBefore));
   return out;
 }
 
@@ -903,6 +925,9 @@ function endKind(s: string): string | null {
   return SENTENCE_ENDS.find((e) => clean.endsWith(e)) ?? null;
 }
 
+const BREAK_LOOKBACK_CHARS = 8;
+const MIN_CHARS_AROUND_BREAK = 4;
+
 function splitDecorationBreaks(sentences: readonly Sentence[]): readonly Sentence[] {
   if (!sentences.some((s) => END_DECORATION_CHAR.test(s.text))) return sentences;
   return sentences.flatMap((s) => {
@@ -915,7 +940,8 @@ function splitDecorationBreaks(sentences: readonly Sentence[]): readonly Sentenc
     let start = 0;
     for (const piece of pieces.slice(0, -1)) {
       position += Array.from(piece).length;
-      if (chars.slice(Math.max(start, position - 8), position).join('').trim().length > 3 && textEnd - position > 3) {
+      if (chars.slice(Math.max(start, position - BREAK_LOOKBACK_CHARS), position).join('').trim().length >= MIN_CHARS_AROUND_BREAK
+        && textEnd - position >= MIN_CHARS_AROUND_BREAK) {
         cuts.push(position);
         start = position;
       }

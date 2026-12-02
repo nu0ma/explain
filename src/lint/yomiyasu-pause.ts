@@ -165,9 +165,9 @@ const COMPOUND = [
   'においては', 'にとっては', 'については', 'に対しては', 'によっては', 'についても', 'においても', 'にとっても', 'に対しても',
   'としては', 'としても', 'からは', 'までは', 'よりは', 'からも', 'までも',
   'へは', 'とは', 'では', 'には', 'にも', 'でも', 'とも', 'へも', 'ても',
-];
+].sort((a, b) => b.length - a.length);
 const CHUNKS = [...COMPOUND, 'は', 'が', 'も'];
-const SKIP_CHUNKS = new Set(['でも', 'ても', 'とも', 'としても', 'によっては', 'とは']);
+const CONNECTIVE_CHUNKS = new Set(['でも', 'ても', 'とも', 'としても', 'によっては', 'とは']);
 const CONNECTIVE = new Set([
   'それでは', 'これでは', 'では', 'しかも', 'けれども', 'それでも', 'それにしても', 'とはいえ',
   'ただ', 'もっとも', 'それとも', 'そもそも', 'つきましては', '少なくとも', 'そのためには',
@@ -177,7 +177,7 @@ const CONNECTIVE = new Set([
   'ところが', 'あるいは', 'または', 'もしくは', 'というのも', 'じつは', 'ときには', '時には', 'こんにちは', 'こんばんは',
 ]);
 const CONNECTIVE_END = /的には$|的にも$/;
-const COVERED = /^(?:本記事では|ポイントは|(?:まず|ここで)?(?:重要|大切|大事)なのは|避けたいのは)$/;
+const OPENERS_REPORTED_BY_OTHER_RULES = /^(?:本記事では|ポイントは|(?:まず|ここで)?(?:重要|大切|大事)なのは|避けたいのは)$/;
 
 const GA_CONJ_END = /(?:です|ます|でした|ました|ません|ませんでした|だ|だった|である|であった|た|る|い|ない|なかった|う|く|ぐ|す|つ|ぬ|ぶ|む|よう|たい|らしい|ん|ある|いる|した|する|れる|せる|ている|ていた|ておく|けれど)$/;
 const GA_NOUN_HIRA = /(?:さん|さま|様|くん|ちゃん|こと|もの|とき|ところ|ほう|ため|の|さ|たち|ら|など|だけ|まで|ばかり|くらい|ぐらい|ほど|こそ|もと|うち|あと|まえ|わけ|はず|よう|みんな|それ|これ|あれ|どれ|ここ|そこ|どこ|誰|僕|私)$/;
@@ -215,8 +215,11 @@ const TE = '(?:(?<=[っいしきぎちにびみりえけげせぜてねべめれ
   + TE_NOT_VERB.map((w) => `(?<!${w})`).join('')
   + '(?!い[るたなま]|る|き[たてま]|お[りくいき]|あ[るりげ]|は|も)';
 const NO_STOP = '[^、，,。！？!?]';
-const TE_ATTR_OBJECT = new RegExp(`${NO_STOP}{1,8}?${TE}${NO_STOP}{1,10}?${VERB_ATTR}[${KANJI}ァ-ヴー]{1,8}を`, 'y');
-const OBJECT_ATTACH = new RegExp(`(?:${NO_STOP}{1,8}?${TE})?${NO_STOP}{0,10}?${VERB_ATTR}[${KANJI}ァ-ヴー]{1,8}(?:に|へ|と|から|より|を)`, 'y');
+const TE_CLAUSE = `${NO_STOP}{1,8}?${TE}`;
+const MODIFIED_NOUN = `${VERB_ATTR}[${KANJI}ァ-ヴー]{1,8}`;
+const CASE_PARTICLE = '(?:に|へ|と|から|より|を)';
+const TE_ATTR_OBJECT = new RegExp(`${TE_CLAUSE}${NO_STOP}{1,10}?${MODIFIED_NOUN}を`, 'y');
+const OBJECT_ATTACH = new RegExp(`(?:${TE_CLAUSE})?${NO_STOP}{0,10}?${MODIFIED_NOUN}${CASE_PARTICLE}`, 'y');
 const OBJECT_MAX = 6;
 const OBJECT_LIST_ITEM = 8;
 const OBJECT_QUESTION = new Set(['何', '誰', '何か', '誰か', '何事', '何もの']);
@@ -258,7 +261,7 @@ function chunkAt(t: string, i: number): [chunk: string, start: number] {
   return [t[i], i];
 }
 
-function nextSubject(after: string, window = 60): boolean {
+function hasNearbySubject(after: string, window = 60): boolean {
   const parts = after.split(/(、|。)/);
   let text = '';
   for (let k = 0; k < parts.length; k += 2) {
@@ -313,18 +316,18 @@ function quoteBlocks(phrase: string): string[] {
 
 interface Context {
   depth: number[];
-  starts: number[];
+  phraseStartAt: number[];
   sentenceIds: number[];
   spans: [number, number][];
-  nonlead: number[];
+  nonLeadCountBefore: number[];
 }
 
 function context(t: string): Context {
   const depth: number[] = [];
-  const starts = [0];
+  const phraseStartAt = [0];
   const sentenceIds: number[] = [];
   const spans: [number, number][] = [];
-  const nonlead = [0];
+  const nonLeadCountBefore = [0];
   let d = 0;
   let boundary = 0;
   let sentenceStart = 0;
@@ -340,12 +343,12 @@ function context(t: string): Context {
         sentenceStart = i + 1;
       }
     }
-    starts.push(boundary);
-    nonlead.push(nonlead[i] + (NOT_LEAD(ch) ? 1 : 0));
+    phraseStartAt.push(boundary);
+    nonLeadCountBefore.push(nonLeadCountBefore[i] + (NOT_LEAD(ch) ? 1 : 0));
     if (CLOSE.has(ch) && d > 0) d--;
   }
   spans.push([sentenceStart, t.length]);
-  return { depth, starts, sentenceIds, spans, nonlead };
+  return { depth, phraseStartAt, sentenceIds, spans, nonLeadCountBefore };
 }
 
 function phraseEnd(t: string, k: number, depth: readonly number[]): number {
@@ -357,17 +360,17 @@ const unquote = (t: string, depth: readonly number[]): string => Array.from(t, (
 
 function headHits(t: string): Hit[] {
   if (!t.includes('は、') && !t.includes('が、') && !t.includes('も、')) return [];
-  const { depth, starts, sentenceIds, spans, nonlead } = context(t);
+  const { depth, phraseStartAt, sentenceIds, spans, nonLeadCountBefore } = context(t);
   const positions: number[] = [];
   for (let i = t.indexOf('、', 1); i >= 0; i = t.indexOf('、', i + 1)) if ('はがも'.includes(t[i - 1])) positions.push(i - 1);
-  const counts = spans.map(() => new Map<string, number>());
+  const chunkCommaCountsBySentence = spans.map(() => new Map<string, number>());
   for (const i of positions) {
     if (depth[i] > 0) continue;
     if (t[i] === 'が') {
       const pre = t.slice(Math.max(0, i - 8), i);
       if (GA_CONJ_END.test(pre) && !(GA_NOUN_HIRA.test(pre) || NOUNISH_END.test(pre))) continue;
     }
-    const inSentence = counts[sentenceIds[i]];
+    const inSentence = chunkCommaCountsBySentence[sentenceIds[i]];
     for (const chunk of CHUNKS) {
       const st = i + 1 - chunk.length;
       if (st >= 0 && t.startsWith(chunk, st)) inSentence.set(chunk, (inSentence.get(chunk) ?? 0) + 1);
@@ -379,9 +382,9 @@ function headHits(t: string): Hit[] {
     // a: inside a quote. b: the longest chunk. c: connectives and concessions.
     if (depth[i] > 0) continue;
     const [chunk, cstart] = chunkAt(t, i);
-    if (SKIP_CHUNKS.has(chunk)) continue;
+    if (CONNECTIVE_CHUNKS.has(chunk)) continue;
     // d: list symbols and check boxes at the start of the phrase.
-    const j = starts[cstart];
+    const j = phraseStartAt[cstart];
     const phrase = lstrip(lstrip(t.slice(j, cstart), LEAD_SYMBOLS).replace(CHECKBOX, ''), LEAD_SYMBOLS);
     if (!phrase || !PAUSE_WORD.test(phrase)) continue;
     // e: a phrase that continues a quote. f: the contrastive 「が」. g: te-form.
@@ -391,10 +394,10 @@ function headHits(t: string): Hit[] {
     if (chunk === 'も' && /(?:けれど|しか|それで|それに|ど)$/.test(phrase)) continue;
     // h: connectives and set phrases. i: openers other rules report.
     const [sstart, send] = spans[sentenceIds[i]];
-    const atStart = nonlead[j] === nonlead[sstart];
+    const atStart = nonLeadCountBefore[j] === nonLeadCountBefore[sstart];
     const whole = phrase + chunk;
     if (CONNECTIVE.has(whole) || CONNECTIVE_END.test(whole)) continue;
-    if (atStart && COVERED.test(whole)) continue;
+    if (atStart && OPENERS_REPORTED_BY_OTHER_RULES.test(whole)) continue;
     LETTER_GREETING.lastIndex = i + 2;
     if (chunk === 'には' && LETTER_ADDRESS.test(phrase) && LETTER_GREETING.test(t)) continue;
     // j: a subject holding a quote. k: phrases over 20 characters without spaces.
@@ -414,9 +417,9 @@ function headHits(t: string): Hit[] {
     unquoted ??= unquote(t, depth);
     const after = unquoted.slice(i + 2, Math.min(send + 1, i + 2 + AFTER_MAX));
     TE_ATTR_OBJECT.lastIndex = 0;
-    if (nextSubject(after, NEAR_SUBJECT) || TE_ATTR_OBJECT.test(after)) continue;
+    if (hasNearbySubject(after, NEAR_SUBJECT) || TE_ATTR_OBJECT.test(after)) continue;
     // r: parallel phrases in the sentence, words joined in the phrase, and 「と、」「や、」 right before.
-    if ((counts[sentenceIds[i]].get(chunk) ?? 0) > 1) continue;
+    if ((chunkCommaCountsBySentence[sentenceIds[i]].get(chunk) ?? 0) > 1) continue;
     if (NOUN_PAIR.test(phrase)) continue;
     if (j >= 2 && 'とや'.includes(t[j - 2]) && t[j - 1] === '、') continue;
     if (chunk.endsWith('も') && LATER_MO.test(t.slice(i + 2, phraseEnd(t, i + 2, depth)))) continue;
@@ -430,21 +433,21 @@ function headHits(t: string): Hit[] {
 
 function objectHits(t: string): Hit[] {
   if (!/を[、，,]/.test(t)) return [];
-  const { depth, starts, sentenceIds, spans } = context(t);
+  const { depth, phraseStartAt, sentenceIds, spans } = context(t);
   const hits: Hit[] = [];
   let unquoted: string | null = null;
   for (let i = t.indexOf('を'); i >= 0; i = t.indexOf('を', i + 1)) {
     if (!COMMAS.has(t[i + 1]) || depth[i] > 0) continue;
-    const j = starts[i];
+    const j = phraseStartAt[i];
     const phrase = lstrip(lstrip(t.slice(j, i), LEAD_SYMBOLS).replace(CHECKBOX, ''), LEAD_SYMBOLS);
     if (phrase.length > OBJECT_MAX || !OBJECT_NOUN.test(phrase) || OBJECT_QUESTION.has(phrase)) continue;
     if (j >= 2 && COMMAS.has(t[j - 1])) {
-      const prev = lstrip(t.slice(starts[j - 2], j - 1), LEAD_SYMBOLS);
+      const prev = lstrip(t.slice(phraseStartAt[j - 2], j - 1), LEAD_SYMBOLS);
       if (prev && (prev.endsWith('を') || (prev.length <= OBJECT_LIST_ITEM && NOUNISH_END.test(prev)))) continue;
     }
     if (t.slice(i + 2, phraseEnd(t, i + 2, depth)).includes('を')) continue;
     unquoted ??= unquote(t, depth);
-    if (nextSubject(unquoted.slice(i + 2, Math.min(spans[sentenceIds[i]][1] + 1, i + 2 + AFTER_MAX)))) continue;
+    if (hasNearbySubject(unquoted.slice(i + 2, Math.min(spans[sentenceIds[i]][1] + 1, i + 2 + AFTER_MAX)))) continue;
     OBJECT_ATTACH.lastIndex = i + 2;
     if (OBJECT_ATTACH.test(unquoted)) continue;
     hits.push([i, 'を', phrase]);
@@ -455,11 +458,11 @@ function objectHits(t: string): Hit[] {
 function frameNotes(t: string, hits: readonly Hit[]): Set<number> {
   const found = new Set<number>();
   if (!hits.some(([, chunk]) => FRAME_NOTE_CHUNKS.has(chunk))) return found;
-  const { depth, starts, sentenceIds, spans, nonlead } = context(t);
+  const { depth, phraseStartAt, sentenceIds, spans, nonLeadCountBefore } = context(t);
   for (const [i, chunk] of hits) {
     if (!FRAME_NOTE_CHUNKS.has(chunk) || i + 1 >= t.length) continue;
     const [sstart, send] = spans[sentenceIds[i]];
-    if (nonlead[starts[i + 1 - chunk.length]] !== nonlead[sstart]) continue;
+    if (nonLeadCountBefore[phraseStartAt[i + 1 - chunk.length]] !== nonLeadCountBefore[sstart]) continue;
     let end = i + 2;
     while (end < send && !(depth[end] === 0 && COMMAS.has(t[end]))) end++;
     if (nonSpaceLength(t.slice(i + 2, end)) >= FRAME_NOTE_MIN) found.add(i);
@@ -514,6 +517,10 @@ interface LineHits {
   framed: boolean;
 }
 
+function lastCompleteSentenceEnd(text: string): number {
+  return Math.max(...Array.from('。！？!?', (ch) => text.lastIndexOf(ch)));
+}
+
 function lineHits(rows: readonly ProseRow[]): Map<number, LineHits> {
   const out = new Map<number, LineHits>();
   for (const { list, lines } of units(rows)) {
@@ -524,12 +531,12 @@ function lineHits(rows: readonly ProseRow[]): Map<number, LineHits> {
       offsets.push(pos);
       pos += l.plain.length;
     }
-    let tail = joined.length;
-    if (!list && /[ぁ-ん、，,]$/.test(joined.trimEnd())) tail = Math.max(...Array.from('。！？!?', (ch) => joined.lastIndexOf(ch)));
+    const endsMidSentence = !list && /[ぁ-ん、，,]$/.test(joined.trimEnd());
+    const checkedUpTo = endsMidSentence ? lastCompleteSentenceEnd(joined) : joined.length;
     const hits = [...headHits(joined), ...objectHits(joined)].sort((a, b) => a[0] - b[0]);
     const framed = frameNotes(joined, hits);
     for (const [i, chunk, phrase] of hits) {
-      if (i > tail) continue;
+      if (i > checkedUpTo) continue;
       let k = offsets.length - 1;
       while (offsets[k] > i) k--;
       const line = lines[k].line;

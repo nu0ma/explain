@@ -19,8 +19,8 @@ export interface ProseRow {
 export function extraFindings(rows: readonly ProseRow[], found: readonly LintWarning[]): LintWarning[] {
   const out: LintWarning[] = [...pauseComma(rows)];
   out.push(...wordFindings(rows, [...found, ...out]));
-  out.push(...renyoNoun(rows, [...found, ...out]));
-  out.push(...aiPhrase(rows, [...found, ...out]));
-  out.push(...shapeFindings(rows, [...found, ...out]));
+  out.push(...renyoNoun(rows));
+  out.push(...aiPhrase(rows));
+  out.push(...shapeFindings(rows));
   return out;
 }

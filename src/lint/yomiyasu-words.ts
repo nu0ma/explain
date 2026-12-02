@@ -498,25 +498,32 @@ const CALQUE_GATE_CONTEXT = /(?<![A-Za-z])(?:CI|PR|lint|hook|review|merge)(?![A-
 
 const NOT_KANJI_BEFORE = '(?<![一-龥々〆ヵヶ])';
 const CALQUE_BEFORE_WINDOW = 20;
-const opt = (p: string | null): RegExp | null => (p ? new RegExp(p) : null);
-const CALQUE_TERMS_V300 = ([
-  ['背景', '背景実行', null, null],
-  ['背景', `${NOT_KANJI_BEFORE}背景(?=で(?:実行|走らせ|回し|動かし|待機))`, null, null],
-  ['背景', `${NOT_KANJI_BEFORE}背景(?:ジョブ|タスク)`, null, null],
-  ['基準線', `${NOT_KANJI_BEFORE}基準線`, null, '性能|処理時間|ベンチマーク'],
-  ['時間窓', `${NOT_KANJI_BEFORE}時間窓`, null, '直近|集計|件数|ログ|メトリクス'],
-  ['罫', `${NOT_KANJI_BEFORE}[上下左右]罫(?!線)(?![一-龥々〆ヵヶ])`, null, STYLE_CONTEXT],
-  ['偽緑', '偽緑', null, null],
-  ['根因', `${NOT_KANJI_BEFORE}根因`, null, null],
-  ['生成器', '(?<![一-龥々〆ヵヶァ-ヴー])生成器', null, null],
-  ['検査器', '(?<![一-龥々〆ヵヶァ-ヴー])検査器',
-    '(?:入力|スキーマ|型|構文|書式|形式|値|引数|設定|JSON|YAML|XML|リクエスト|レスポンス|パラメーター?|フォーム)\\s?の$', null],
-  ['飛行中', `${NOT_KANJI_BEFORE}飛行中(?=の?(?:リクエスト|要求|ジョブ|タスク|書き込み|呼び出し|RPC|トランザクション))`, null, null],
-  ['見張り', '見張り(?=の(?:ジョブ|プロセス|スクリプト))', null, null],
-  ['見張り', '見張り', '(?<![A-Za-z])(?:CI|cron|ジョブ|プロセス|ログ|サーバー|キュー)\\s?の$', null],
-  ['台本', '(?<![一-龥々〆ヵヶ])台本(?![一-龥々〆ヵヶ])(?=を(?:実行(?!委員)|走らせ))', null, null],
-  ['台本', '(?<![一-龥々〆ヵヶ])台本(?![一-龥々〆ヵヶ])', '(?<![A-Za-z])(?:シェル|bash|移行|デプロイ|ビルド|セットアップ|E2E|e2e)\\s?の$', null],
-] as const).map(([head, pattern, before, context]) => ({ head, re: new RegExp(pattern), before: opt(before), context: opt(context) }));
+const optionalRe = (pattern?: string): RegExp | null => (pattern ? new RegExp(pattern) : null);
+interface CalqueTermSource {
+  head: string;
+  pattern: string;
+  before?: string;
+  context?: string;
+}
+const CALQUE_TERMS = ([
+  { head: '背景', pattern: '背景実行' },
+  { head: '背景', pattern: `${NOT_KANJI_BEFORE}背景(?=で(?:実行|走らせ|回し|動かし|待機))` },
+  { head: '背景', pattern: `${NOT_KANJI_BEFORE}背景(?:ジョブ|タスク)` },
+  { head: '基準線', pattern: `${NOT_KANJI_BEFORE}基準線`, context: '性能|処理時間|ベンチマーク' },
+  { head: '時間窓', pattern: `${NOT_KANJI_BEFORE}時間窓`, context: '直近|集計|件数|ログ|メトリクス' },
+  { head: '罫', pattern: `${NOT_KANJI_BEFORE}[上下左右]罫(?!線)(?![一-龥々〆ヵヶ])`, context: STYLE_CONTEXT },
+  { head: '偽緑', pattern: '偽緑' },
+  { head: '根因', pattern: `${NOT_KANJI_BEFORE}根因` },
+  { head: '生成器', pattern: '(?<![一-龥々〆ヵヶァ-ヴー])生成器' },
+  { head: '検査器', pattern: '(?<![一-龥々〆ヵヶァ-ヴー])検査器', before: '(?:入力|スキーマ|型|構文|書式|形式|値|引数|設定|JSON|YAML|XML|リクエスト|レスポンス|パラメーター?|フォーム)\\s?の$' },
+  { head: '飛行中', pattern: `${NOT_KANJI_BEFORE}飛行中(?=の?(?:リクエスト|要求|ジョブ|タスク|書き込み|呼び出し|RPC|トランザクション))` },
+  { head: '見張り', pattern: '見張り(?=の(?:ジョブ|プロセス|スクリプト))' },
+  { head: '見張り', pattern: '見張り', before: '(?<![A-Za-z])(?:CI|cron|ジョブ|プロセス|ログ|サーバー|キュー)\\s?の$' },
+  { head: '台本', pattern: '(?<![一-龥々〆ヵヶ])台本(?![一-龥々〆ヵヶ])(?=を(?:実行(?!委員)|走らせ))' },
+  { head: '台本', pattern: '(?<![一-龥々〆ヵヶ])台本(?![一-龥々〆ヵヶ])', before: '(?<![A-Za-z])(?:シェル|bash|移行|デプロイ|ビルド|セットアップ|E2E|e2e)\\s?の$' },
+] satisfies CalqueTermSource[]).map(({ head, pattern, before, context }) => ({
+  head, re: new RegExp(pattern), before: optionalRe(before), context: optionalRe(context),
+}));
 
 const LABEL_MAX = 8;
 const LABEL_COMMON = new Set(words(
@@ -609,28 +616,28 @@ const THIN_ADVERB = '(?:とても|非常に|大変|たいへん|すごく|かな
 const THIN_TAIL = '(?:です|でした|だ|だった|である|でございます|ですね|ですよ)?';
 const THIN_RE = new RegExp(`^(?<prefix>[^、，,]{0,20}?)(?<body>${THIN_EVALUATION.map(([noun, predicate]) => `(?:${escapeRe(noun)}(?:が|は|も)${THIN_ADVERB}(?:${predicate}))`).join('|')})${THIN_TAIL}[。．！!]*$`);
 
-const TRIGGER_LITERALS = words(
+const CALQUE_VERB_LITERALS = words(
   '拾う 拾い 拾わ 拾っ 拾え 拾お 引く 引い 引か 引き 引け 通す 通し 通さ 通る 通り '
   + '通ら 通っ 通れ 効く 効き 効か 効い 効け 響く 響き 響か 響い 響け 足す 足し 足さ '
   + '足せ 抱え 見張 食う 食い 食わ 食っ 食べ 受け止め 飲み込 呑み込 覚え 忘れ 投げ 叩く '
   + '叩き 叩か 叩い 話す 話し 話さ 話せ 喋 助け 手伝 気にす 気にし 気にせ 気にさ 怒る '
-  + '怒り 怒ら 怒っ 文句を '
-  + '口 玄関 関所 関門 抜け道 裏道 通り道 合流 防波堤 砦 先 '
-  + '秒を取 分を取 時間を取 場所を取 ステップを取 意味を 針を 所有権を持 違いを作 手を伸ば ライブに '
+  + '怒り 怒ら 怒っ 文句を',
+);
+const CALQUE_PLACE_LITERALS = words('口 玄関 関所 関門 抜け道 裏道 通り道 合流 防波堤 砦 先');
+const CALQUE_PHRASE_LITERALS = words(
+  '秒を取 分を取 時間を取 場所を取 ステップを取 意味を 針を 所有権を持 違いを作 手を伸ば ライブに '
   + '同じページ 水を試 透明に ループを ループに 駆動され 配達 大きな絵 インパクトを持 決定を作 '
   + '質問を持 真剣に取 目を保 テーブルに置 テーブルに載 テーブルに乗 テーブルに出 次のレベルに 機械 ターン '
-  + 'レベルの テーブルにあ テーブルの上に '
-  + '版 印 頭 枝 題 罫 段 門 '
-  + '背景 基準線 時間窓 上罫 下罫 左罫 右罫 偽緑 根因 生成器 検査器 飛行中 見張り 台本 ',
+  + 'レベルの テーブルにあ テーブルの上に',
 );
-const TYPE1_END = TRIGGER_LITERALS.indexOf('口');
-const TYPE2_END = TRIGGER_LITERALS.indexOf('秒を取');
-const TYPE3_END = TRIGGER_LITERALS.indexOf('版');
-const TYPE4_END = TRIGGER_LITERALS.indexOf('背景');
-const CALQUE_PLACE_HEAD = alternation(TRIGGER_LITERALS.slice(TYPE1_END, TYPE2_END));
-const CALQUE_PHRASE_HEAD = alternation([...TRIGGER_LITERALS.slice(TYPE2_END, TYPE3_END), '効', '足す', '足し', '響', '引', '通']);
-const CALQUE_KANJI1_CHARS = TRIGGER_LITERALS.slice(TYPE3_END, TYPE4_END);
-const CALQUE_TERM_HEAD = alternation(TRIGGER_LITERALS.slice(TYPE4_END));
+const CALQUE_KANJI1_CHARS = words('版 印 頭 枝 題 罫 段 門');
+const CALQUE_TERM_LITERALS = words('背景 基準線 時間窓 上罫 下罫 左罫 右罫 偽緑 根因 生成器 検査器 飛行中 見張り 台本');
+const TRIGGER_LITERALS = [
+  ...CALQUE_VERB_LITERALS, ...CALQUE_PLACE_LITERALS, ...CALQUE_PHRASE_LITERALS, ...CALQUE_KANJI1_CHARS, ...CALQUE_TERM_LITERALS,
+];
+const CALQUE_PLACE_HEAD = alternation(CALQUE_PLACE_LITERALS);
+const CALQUE_PHRASE_HEAD = alternation([...CALQUE_PHRASE_LITERALS, '効', '足す', '足し', '響', '引', '通']);
+const CALQUE_TERM_HEAD = alternation(CALQUE_TERM_LITERALS);
 const TRIGGER = alternation([...TRIGGER_LITERALS, ...KATAKANA_TERMS, ...THIN_NOUNS].map((w) => w.replace(/^[ぁ-ん]+/, '')).filter(Boolean));
 
 const NEAR_WINDOW = 40;
@@ -660,26 +667,26 @@ const hasVerbStem = (text: string): boolean => [...CALQUE_VERB_STEMS].some((stem
  * verbs stays linear. Limits must not decrease between calls.
  */
 function subjectEnds(sentence: string): (limit: number) => number {
-  const ends: [number, number][] = [];
+  const ends: { end: number; order: number }[] = [];
   findAll(CALQUE_SUBJECT_WORD, sentence).forEach((subject, order) => {
     const end = subject.index + subject[0].length;
     for (let extra = 0; extra <= CALQUE_SUBJECT_EXT && end + extra < sentence.length; extra++) {
       const position = end + extra;
       const particle = CALQUE_SUBJECT_PARTICLES.find((p) => sentence.startsWith(p, position));
       if (particle !== undefined) {
-        if (!CALQUE_PERSON_EXT.test(sentence.slice(end, position))) ends.push([position + particle.length, order]);
+        if (!CALQUE_PERSON_EXT.test(sentence.slice(end, position))) ends.push({ end: position + particle.length, order });
         break;
       }
       const c = sentence[position];
       if (!(isKanji(c) || isKatakana(c) || isAsciiAlnum(c))) break;
     }
   });
-  ends.sort((a, b) => a[0] - b[0]);
+  ends.sort((a, b) => a.end - b.end);
   let next = 0;
-  let best: [number, number] | null = null;
+  let best: { end: number; order: number } | null = null;
   return (limit) => {
-    for (; next < ends.length && ends[next][0] <= limit; next++) if (!best || ends[next][1] > best[1]) best = ends[next];
-    return best ? best[0] : -1;
+    for (; next < ends.length && ends[next].end <= limit; next++) if (!best || ends[next].order > best.order) best = ends[next];
+    return best ? best.end : -1;
   };
 }
 
@@ -892,7 +899,7 @@ function calqueType4(sentence: string, found: string[], skipVersion: boolean): b
 
 function calqueType5(sentence: string, found: string[]): boolean {
   let hit = false;
-  for (const { head, re, before, context } of CALQUE_TERMS_V300) {
+  for (const { head, re, before, context } of CALQUE_TERMS) {
     if (!sentence.includes(head) || (context && !context.test(sentence))) continue;
     for (const m of findAll(re, sentence)) {
       if (!before || search(before, sentence, Math.max(0, m.index - CALQUE_BEFORE_WINDOW), m.index)) {
@@ -928,12 +935,14 @@ function labelIsPhrase(label: string): boolean {
   return length > 2 && label.endsWith('こと') && LABEL_VERB_END.includes(label[length - 3]);
 }
 
-function kanjiRuns(text: string): ['k' | 't', string][] {
-  const runs: ['k' | 't', string][] = [];
+type ScriptRun = [kind: 'kanji' | 'katakana', run: string];
+
+function kanjiRuns(text: string): ScriptRun[] {
+  const runs: ScriptRun[] = [];
   let current = '';
-  let kind: 'k' | 't' | null = null;
+  let kind: ScriptRun[0] | null = null;
   for (const c of `${text} `) {
-    const now = isKanji(c) ? 'k' : isKatakana(c) ? 't' : null;
+    const now = isKanji(c) ? 'kanji' : isKatakana(c) ? 'katakana' : null;
     if (now === kind && now !== null) {
       current += c;
       continue;
@@ -986,7 +995,7 @@ function metaphorLabel(row: ProseRow, scan: string, docText: string): string | n
   const ending = LABEL_ENDINGS.find((e) => stem.endsWith(e));
   if (ending) stem = stem.slice(0, -ending.length);
   for (const [kind, run] of kanjiRuns(stem)) {
-    if (kind === 't') pieces.push(run);
+    if (kind === 'katakana') pieces.push(run);
     else for (let i = 0; i < run.length - 1; i++) pieces.push(run.slice(i, i + 2));
   }
   if (unique(pieces).some((piece) => countOf(docText, piece) > countOf(raw, piece))) return null;
@@ -1015,7 +1024,7 @@ export function wordFindings(rows: readonly ProseRow[], found: readonly LintWarn
     if (w.rule === 'metaphor-verb') blockedAll.add(w.line);
     else if (w.rule === 'translated-term') {
       blockedType3.add(w.line);
-      if (w.words ? w.words.some((word) => word.includes('版')) : w.message.includes('版')) blockedVersion.add(w.line);
+      if (w.words?.some((word) => word.includes('版'))) blockedVersion.add(w.line);
     }
   }
   const docText = rows.map((row) => row.raw).join('\n');
