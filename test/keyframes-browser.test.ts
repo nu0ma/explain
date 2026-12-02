@@ -51,6 +51,6 @@ test('e2e keyframes: デモの全フレームを撮り、前と変わったフ�
     assert.ok(changed.length > 0 && predicted.size < frames / 2, `変化 ${changed.length}、撮る ${predicted.size}、全 ${frames} フレーム`);
   } finally {
     await Promise.all(browsers.map((b) => b.stop()));
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 });

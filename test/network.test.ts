@@ -69,7 +69,7 @@ test('e2e network: HTML CSP blocks fetch, images, scripts, CSS, and permits inli
   } finally {
     await browser?.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 });
 
@@ -96,7 +96,7 @@ test('e2e network: export blocks requests and popups even without a document CSP
   } finally {
     await browser?.stop();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 });
 
@@ -137,6 +137,6 @@ test('e2e network: offline exports fail closed before worker code executes', e2e
     }
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 });
