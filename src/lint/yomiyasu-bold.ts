@@ -1,5 +1,5 @@
 /*!
- * Bold-rendering check ported from yomiyasu (https://github.com/nanaism/yomiyasu) v2.0.1:
+ * Bold-rendering check ported from yomiyasu (https://github.com/nanaism/yomiyasu) v3.4.1:
  * bold_problems and its helpers in scripts/yomiyasu_lint.py, and the parts of scripts/markdown_visibility.py they use
  * (analyze_markdown, inline_protected_spans, reference_definition_end).
  * Changes for explain:

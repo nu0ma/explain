@@ -8,6 +8,8 @@
 import { JA_VERBOSE, JA_HEDGES, JA_EMPHASIS } from './wordlist.ja.ts';
 import { checkLine, checkEmoji, checkHeading, checkSentenceEnds, checkMetrics, checkBold, documentChecks, isBoldLabelItem, unitContext } from './yomiyasu.ts';
 import type { LintWarning, Sentence, TextMetrics, UnitLine } from './yomiyasu.ts';
+import { extraFindings } from './yomiyasu-extra.ts';
+import type { ProseRow } from './yomiyasu-extra.ts';
 import type { Block, ParsedDoc } from '../parse.ts';
 import { isCJK } from '../svg/text.ts';
 
@@ -25,6 +27,10 @@ interface LintContext {
   group: number;
   metrics: TextMetrics;
   boldLabelLines: number[];
+  rows: ProseRow[];
+  block: number;
+  visibleLines: UnitLine[];
+  previousProseBlock: string[];
 }
 
 /** The result of linting a document, with what the score needs besides the warnings. */
@@ -81,30 +87,50 @@ export function lintDoc(doc: ParsedDoc): LintWarning[] {
 
 export function lintReport(doc: ParsedDoc): LintReport {
   const warnings: LintWarning[] = [];
-  const ctx: LintContext = { sentences: [], group: 0, metrics: { chars: 0, lines: 0, listLines: 0, bold: 0, prose: 0 }, boldLabelLines: [] };
+  const ctx: LintContext = {
+    sentences: [], group: 0, metrics: { chars: 0, lines: 0, listLines: 0, bold: 0, prose: 0 }, boldLabelLines: [], rows: [], block: 0, visibleLines: [], previousProseBlock: [],
+  };
+  const heading = (title: string, line: number, raw: string) => {
+    warnings.push(...checkEmoji(title, line), ...checkHeading(title, line, linesBefore(ctx, line)), ...checkBold(raw, line));
+    countPlain(raw, ctx.metrics);
+    addRow(ctx, 'heading', line, raw, clean(title));
+    ctx.visibleLines.push({ line, text: clean(title) });
+    ctx.previousProseBlock = [clean(title)];
+  };
   const lintBlocks = (blocks: readonly Block[]) => {
     for (const b of blocks) {
+      if (b.type !== 'md') ctx.previousProseBlock = [];
       if (b.type !== 'md' && b.lang !== 'callout') continue;
       const start = b.type === 'md' ? b.line : b.line + 1;
       lintMarkdown(b.text, start, warnings, ctx);
       warnings.push(...checkBold(b.text, start));
     }
   };
-  if (doc.titleLine) {
-    warnings.push(...checkEmoji(doc.meta.title, doc.titleLine), ...checkHeading(doc.meta.title, doc.titleLine));
-    countPlain(`# ${doc.meta.title}`, ctx.metrics);
-  }
+  if (doc.titleLine) heading(doc.meta.title, doc.titleLine, `# ${doc.meta.title}`);
   lintBlocks(doc.intro);
   for (const p of doc.panels) {
-    warnings.push(...checkEmoji(p.title, p.line), ...checkHeading(p.title, p.line));
-    countPlain(`## ${p.title}`, ctx.metrics);
+    heading(p.title, p.line, `## ${p.title}`);
     lintBlocks(p.blocks);
   }
   warnings.push(...checkSentenceEnds(ctx.sentences), ...checkMetrics(ctx.metrics));
+  warnings.push(...extraFindings(ctx.rows, warnings));
   // Sort by line number (within a line, keep the order in which checks ran).
   const sorted = warnings.map((w, i) => [w, i] as const).sort((a, b) => a[0].line - b[0].line || a[1] - b[1]).map(([w]) => w);
   const { warnings: checked, dashHits } = documentChecks(sorted, ctx.metrics, ctx.boldLabelLines);
   return { warnings: checked.sort((a, b) => a.line - b.line), proseChars: ctx.metrics.prose, dashHits };
+}
+
+function addRow(ctx: LintContext, kind: ProseRow['kind'], line: number, raw: string, text: string): void {
+  const last = ctx.rows.at(-1);
+  if (kind === 'heading' || !last || last.kind !== kind || last.block !== ctx.block) ctx.block++;
+  ctx.rows.push({ line, kind, raw, text, block: ctx.block });
+}
+
+function linesBefore(ctx: LintContext, line: number): () => string[] {
+  return () => {
+    const i = ctx.visibleLines.findLastIndex((p) => p.line < line);
+    return ctx.visibleLines.slice(Math.max(0, i - 2), i + 1).map((p) => p.text);
+  };
 }
 
 // Counts for bold and list frequency (yomiyasu's analyze_markdown_metrics). Quote, table, image and HTML lines are not counted.
@@ -121,10 +147,9 @@ function countPlain(raw: string, m: TextMetrics): void {
 }
 
 // Collects body sentences for the sentence-end repetition check (yomiyasu's extract_plain_sentences).
-// Heading, table, quote, list and indented lines are skipped.
-function collectSentences(raw: string, line: number, ctx: LintContext): void {
+function collectSentences(raw: string, line: number, ctx: LintContext, continuation: boolean): void {
   const t = raw.trim();
-  if (!t || /^(#|\||!\[|\[!\[|<|>)/.test(t) || /^[-*+]\s|^\d+\.\s/.test(t) || /^( {2}|\t)/.test(raw)) {
+  if (!t || /^(#|\||!\[|\[!\[|<|>)/.test(t) || /^[-*+]\s|^\d+\.\s/.test(t) || continuation) {
     ctx.group++;
     return;
   }
@@ -154,6 +179,7 @@ function stripTags(text: string): string {
 }
 
 function lintMarkdown(text: string, startLine: number, out: LintWarning[], ctx: LintContext): void {
+  ctx.block++;
   let para: { line: number; count: number } | null = null;
   const flush = () => {
     if (para && para.count > MAX_SENTENCES) {
@@ -164,50 +190,70 @@ function lintMarkdown(text: string, startLine: number, out: LintWarning[], ctx: 
   let before = '';
   let unit: (UnitLine & { kind: string; raw: string; before: string })[] = [];
   const flushUnit = () => {
-    const context = unitContext(unit);
-    for (const { line, text, raw, before } of unit) out.push(...checkLine(text, line, { ...context.get(line), raw, before }));
+    if (!unit.length) return;
+    const context = unitContext(unit, ctx.previousProseBlock);
+    for (const { line, text, raw, before } of unit) out.push(...checkLine(text, line, { ...context.get(line), raw, before, linesBefore: linesBefore(ctx, line) }));
+    ctx.previousProseBlock = unit[0].kind === 'quote' ? [] : unit.map((u) => u.text);
     unit = [];
   };
-  const addUnit = (kind: string, line: number, raw: string, text: string) => {
-    if (unit.length && unit.at(-1)?.kind !== kind) flushUnit();
-    unit.push({ kind, line, raw, text, before });
+  // Each list item is a unit of its own, as in yomiyasu.
+  const addUnit = (kind: string, line: number, raw: string, text: string, continues = false) => {
+    if (unit.length && (unit.at(-1)?.kind !== kind || (kind === 'list' && !continues))) flushUnit();
+    const cleft = raw.includes('`') && raw.includes('のは、') ? clean(raw.replace(/`[^`]*`/g, 'Ｘ')) : undefined;
+    unit.push({ kind, line, raw, text, before, cleft });
     before = text;
   };
   ctx.group++;
   let inHtml = false;
+  let listIndent = 0;
   text.split('\n').forEach((raw, i) => {
     const line = startLine + i;
     const t = raw.trim();
     if (/^<(div|svg|table|details|figure)/i.test(t)) inHtml = true;
     if (inHtml) {
+      ctx.block++;
       if (/<\/(div|svg|table|details|figure)>\s*$/i.test(t)) inHtml = false;
       before = '';
       flushUnit();
+      ctx.previousProseBlock = [];
       return flush();
     }
+    if (t && clean(t).trim()) ctx.visibleLines.push({ line, text: clean(t) });
     if (t) out.push(...checkEmoji(t.replace(/`[^`]*`/g, '').replace(/\]\([^)]*\)|https?:\/\/\S+/g, ''), line));
+    const marker = raw.match(/^\s*(?:[-*+]|\d+[.)])\s+/);
+    if (marker) listIndent = marker[0].length;
+    else if (t && raw.length - raw.trimStart().length < listIndent) listIndent = 0;
+    const continuation = !marker && listIndent > 0 && !!t && !/^(#{1,6}\s|\||>|!\[|\[!\[|<|[-*_]{3,}$)/.test(t);
     countPlain(raw, ctx.metrics);
-    collectSentences(raw, line, ctx);
+    collectSentences(raw, line, ctx, continuation);
     if (/^#{1,6}\s/.test(t)) {
-      out.push(...checkHeading(t, line));
+      flushUnit();
+      out.push(...checkHeading(t, line, linesBefore(ctx, line)));
+      addRow(ctx, 'heading', line, raw, clean(t.replace(/^#{1,6}\s+/, '')));
       before = clean(t.replace(/^#{1,6}\s+/, ''));
+      ctx.previousProseBlock = [before];
     }
     if (!t || /^#{1,6}\s/.test(t) || /^[-*_]{3,}$/.test(t)) {
+      ctx.block++;
       if (/^[-*_]{3,}$/.test(t)) before = '';
       flushUnit();
       return flush();
     }
     if (/^(!\[|\[!\[|<)/.test(t)) {
+      ctx.block++;
       before = '';
       flushUnit();
+      ctx.previousProseBlock = [];
       return flush();
     }
     const guess = GUESS.test(t);
     if (t.startsWith('|')) {
       before = '';
       flushUnit();
+      ctx.previousProseBlock = [];
       flush();
       if (/^\|?[\s:|-]+\|?$/.test(t)) return;
+      addRow(ctx, 'table', line, raw, clean(t));
       const cells = t.replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
       if (cells.some((c) => /^(no|✗|✘)(\s|$)/.test(c))) return;
       cells.forEach((c) => {
@@ -223,13 +269,23 @@ function lintMarkdown(text: string, startLine: number, out: LintWarning[], ctx: 
       flush();
       if (isBoldLabelItem(raw)) ctx.boldLabelLines.push(line);
       const item = clean(list[3]);
+      addRow(ctx, 'list', line, raw, item);
       checkUnit(item, line, list[2] ? 'procedural' : 'descriptive', guess, out);
       addUnit('list', line, list[3], item);
+      return;
+    }
+    if (continuation) {
+      flush();
+      const body = clean(t);
+      addRow(ctx, 'list', line, raw, body);
+      checkUnit(body, line, 'descriptive', guess, out);
+      addUnit('list', line, t, body, true);
       return;
     }
     const quote = t.startsWith('>');
     const source = t.replace(/^>\s*/, '');
     const body = clean(source);
+    addRow(ctx, quote ? 'quote' : 'paragraph', line, raw, body);
     const n = checkUnit(body, line, 'descriptive', guess, out);
     if (quote) before = '';
     addUnit(quote ? 'quote' : 'paragraph', line, source, body);

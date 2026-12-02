@@ -1,6 +1,7 @@
 /*!
- * Emoji detection ported from scripts/yomiyasu_lint.py in yomiyasu (https://github.com/nanaism/yomiyasu) v2.0.1
+ * Emoji detection ported from scripts/yomiyasu_lint.py in yomiyasu (https://github.com/nanaism/yomiyasu) v3.4.1
  * (EMOJI_PATTERN and _emoji_matches). The tables are pinned to Unicode 18.0 and copied from the original script.
+ * The characters skipped after the end of a sentence (_END_DECORATION_CHARS) are built from the same tables.
  * Changes for explain:
  * - Bare ✓ ✔ ✗ ✘ ⚠ are not emoji, since explain uses them as table status words (badges).
  *   With U+FE0F (⚠️, ✔️) they still match as in yomiyasu: the badge needs the bare symbol, and FE0F asks for emoji.
@@ -215,3 +216,26 @@ const EMOJI = new RegExp(
 export function emojiMatches(text: string): string[] {
   return text.match(EMOJI) ?? [];
 }
+
+const END_SYMBOL_RANGES: readonly Range[] = [
+  [0x2600, 0x27BF], [0x2B05, 0x2B07], [0x2B1B, 0x2B1C], [0x2B50, 0x2B50], [0x2B55, 0x2B55], [0x231A, 0x231B],
+  [0x23E9, 0x23FA], [0x2934, 0x2935], [0x3297, 0x3297], [0x3299, 0x3299], [0x1F000, 0x1FAFF],
+];
+const END_JOINER_RANGES: readonly Range[] = [[0xFE0E, 0xFE0F], [0x200D, 0x200D], [0xE0020, 0xE007F]];
+
+function mergedRanges(ranges: readonly Range[]): Range[] {
+  const merged: [number, number][] = [];
+  for (const [lo, hi] of [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1])) {
+    const last = merged.at(-1);
+    if (last && lo <= last[1] + 1) last[1] = Math.max(last[1], hi);
+    else merged.push([lo, hi]);
+  }
+  return merged;
+}
+
+/** The contents of a character class (for a `u` regex) of the visible characters that decorate the end of a sentence. */
+export const END_VISIBLE_CHARS = characterClass(mergedRanges([
+  ...END_SYMBOL_RANGES, ...EXPLICIT_VARIATION_BASES, ...REGISTERED_TEXT_BASES, ...OTHER_BASES, [0x1F1E6, 0x1F1FF],
+])).slice(1, -1);
+/** The same for the variation selectors, ZWJ and tags that join an emoji sequence. */
+export const END_JOINER_CHARS = characterClass(END_JOINER_RANGES).slice(1, -1);
