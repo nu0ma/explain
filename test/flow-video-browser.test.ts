@@ -57,7 +57,7 @@ test('e2e flow: renamed nodes morph by ID and survive repeated forward/backward 
     });
   } finally {
     await browser?.stop();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 });
 
@@ -100,7 +100,7 @@ test('e2e 動画：同じキーが 3 場面続くとき、まん中の場面の�
     });
   } finally {
     await browser?.stop();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 });
 
@@ -143,7 +143,7 @@ test('e2e 動画：幅の広い flow は画面に収まり、表の行の強調�
     assert.deepEqual(result, { left: true, right: true, row: 'フルリゾルバ', outlines: ['none', 'none'] });
   } finally {
     await browser?.stop();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 });
 
@@ -169,7 +169,7 @@ test('e2e caption: [name] は強調語になり、< や > は文字のまま出�
     assert.equal(result, '<b>Server</b> が &lt;b&gt;ACK&lt;/b&gt; を返す。');
   } finally {
     await browser?.stop();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 });
 
@@ -198,6 +198,6 @@ test('e2e 再生バー：シークバーにフォーカスが残っていても�
     assert.deepEqual(result, { focused: true, value: '1' });
   } finally {
     await browser?.stop();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
   }
 });
