@@ -131,7 +131,7 @@ test('cli lint --video: 動画の原稿を explain video と同じ規則で検�
 test('cli lint --video: ナレーションが何行続いても長い段落とみなさない。strict では警告があれば 1', async () => {
   const lines = Array.from({ length: 8 }, (_, i) => `> ${i + 1} 番目の手順を説明する。`).join('\n');
   const cases = [
-    { name: '続くナレーション', req: ['lint', '-', '--video'], stdin: `## 場面\n${lines}\n`, wantCode: 0, want: /STE ✓ 警告 0 件/ },
+    { name: '続くナレーション', req: ['lint', '-', '--video'], stdin: `## 手順\n${lines}\n`, wantCode: 0, want: /STE ✓ 警告 0 件/ },
     { name: 'strict', req: ['lint', '-', '--video', '--style', 'strict'], stdin: '## 場面\n> 設定の確認を行う。\n', wantCode: 1, want: /STE 警告 1 件/ },
     { name: '不正な style', req: ['lint', '-', '--video', '--style', 'x'], stdin: '## 場面\n> 文を書く。\n', wantCode: 2, want: /style の値 "x" は使えません/ },
   ];

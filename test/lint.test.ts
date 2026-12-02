@@ -138,7 +138,7 @@ test('formatWarning: 行番号・規則・内容・言い換え', () => {
 });
 
 // Checks ported from yomiyasu (https://github.com/nanaism/yomiyasu). Expected values match the results of running
-// scripts/yomiyasu_lint.py from yomiyasu v2.0.1 on the same text.
+// scripts/yomiyasu_lint.py from yomiyasu v3.4.1 on the same text.
 
 // The "before" text of 「比較例1」 in yomiyasu's README.
 const YOMIYASU_BEFORE = `ここで**重要なのは、単なるパーツの共通化ではなく、組織の意思決定OSとしてのガバナンス**です。
@@ -155,7 +155,8 @@ const aiFindings = (src: string) => lint(src).filter((w) => w.severity).map((w) 
 
 test('yomiyasu：README の修正前の文で、yomiyasu と同じ指摘とスコアを出す', () => {
   const { warnings, proseChars, dashHits } = lintReport(parseDoc(YOMIYASU_BEFORE));
-  const ws = warnings.filter((w) => w.severity);
+  // yomiyasu 3.4.1 also finds pause-comma on lines 3 and 6, which brings its score to 60. That rule is checked elsewhere.
+  const ws = warnings.filter((w) => w.severity && w.rule !== 'pause-comma');
   assert.deepEqual(ws.map((w) => `${w.line}:${w.rule}`).sort(), [
     '1:excess-bold', '1:excess-list', '1:filler', '1:negative-parallel', '1:slop-word',
     '3:metaphor-verb', '3:slop-word', '3:slop-word', '3:slop-word',
@@ -194,11 +195,45 @@ test('yomiyasu：行ごとの規則', () => {
     { name: '絵文字（見出しも）', req: '## 公開 🚀\nデプロイした 🎉', want: ['1:emoji', '2:emoji'] },
     { name: '見出しの補足のかっこ', req: '## 設計（概要）\n本文。', want: ['1:redundant-bracket'] },
     { name: '題名の見出しも見る', req: '# 題名（詳細）\n## A\n本文。', want: ['1:redundant-bracket'] },
-    { name: '表のセルとナレーションの引用も見る', req: '## A\n| 項目 | 説明 |\n|---|---|\n| 速度 | 手触りがよい |\n\n> 腹落ちした。', want: ['4:slop-word', '6:slop-word'] },
+    { name: '表のセルとナレーションの引用も見る', req: '## A\n| 項目 | 説明 |\n|---|---|\n| 速度 | 手触りがよい |\n\n> 腹落ちした。', want: ['4:slop-word', '4:thin-evaluation', '6:slop-word'] },
     { name: '表の状態語の記号は絵文字ではない', req: '## A\n| 項目 | 結果 |\n|---|---|\n| 速度 | ✓ 速い |\n| 量 | ⚠ 多い |', want: [] },
     { name: '絵文字の表示を選んだ状態語の記号は絵文字', req: '## A\n| 項目 | 結果 |\n|---|---|\n| 量 | ⚠️ 多い |', want: ['4:emoji'] },
     { name: '文字の表示を選んだ記号と©は絵文字ではない', req: '## A\n晴れは☀︎で、著作権は©で示す。', want: [] },
     { name: 'コードと取り消し線は見ない', req: '## A\n`手触り` と ~~腹落ち~~ を例に挙げる。', want: [] },
+  ];
+  for (const { name, req, want } of cases) assert.deepEqual(aiFindings(req), want, name);
+});
+
+test('yomiyasu 3.4.1：「効く」「装置」「版」「した瞬間」は文字どおりの使い方を除く', () => {
+  const cases = [
+    { name: '取り組みが主語の「効く」', req: '## A\nこの見直しが効いた。', want: ['2:metaphor-verb'] },
+    { name: '後から効く', req: '## A\n後から効いてくる。', want: ['2:metaphor-verb'] },
+    { name: '薬の「効く」', req: '## A\n薬が効いてきた。', want: [] },
+    { name: '前の行の薬', req: '## A\n寝る前に薬を飲んだ。\n朝には効いてきた。', want: [] },
+    { name: '比喩の「装置」だけ', req: '## A\n町は思考装置だ。安全装置を付ける。真理値を見る。', want: ['2:slop-word'] },
+    { name: '出版物の「版」', req: '## A\n本書の次の版では図を増やす。', want: [] },
+    { name: '時刻の「した瞬間」', req: '## A\nボタンを押した瞬間に画面が消える。', want: [] },
+    { name: '大げさな結果の「した瞬間」', req: '## A\nマージした瞬間にテストが全滅した。', want: ['2:metaphor-verb'] },
+  ];
+  for (const { name, req, want } of cases) assert.deepEqual(aiFindings(req), want, name);
+  const [w] = lint('## A\nこの前提も崩れる。');
+  assert.match(w.suggestion, /何が成り立たなくなったか/, '「前提が崩れる」は中身を足さずに尋ねる');
+});
+
+test('yomiyasu 3.4.1：文末のあとの絵文字を読み飛ばし、句点の代わりの絵文字で文を分ける', () => {
+  const cases = [
+    { name: '文末の型', req: '## A\nそれでは見ていきましょう 🚀', want: ['2:emoji', '2:filler'] },
+    { name: '文末の繰り返し', req: '## A\n速いです🚀安いです🚀軽いです🚀', want: ['2:emoji', '2:sentence-end-repeat'] },
+  ];
+  for (const { name, req, want } of cases) assert.deepEqual(aiFindings(req), want, name);
+});
+
+test('yomiyasu 3.4.1：「〜のは、A、B、C。」は前提が直前になければ出す', () => {
+  const cases = [
+    { name: '名詞を並べて終える', req: '## A\n今回の改修で増えたのは、画面、帳票、通知。', want: ['2:cleft-list-ending'] },
+    { name: 'インラインコードの項目', req: '## A\nこのPRで変えたのは、`parse()`、`load()`、`save()`の3つ。', want: ['2:cleft-list-ending'] },
+    { name: '直前の文に同じ動詞', req: '## A\n今回の改修で画面が増えた。増えたのは、画面、帳票、通知。', want: [] },
+    { name: '述語が次の行にある箇条書き', req: '## A\n- 今回の改修で見直したのは、画面と帳票\n  の二つです。', want: [] },
   ];
   for (const { name, req, want } of cases) assert.deepEqual(aiFindings(req), want, name);
 });
@@ -211,6 +246,7 @@ test('yomiyasu：文末の繰り返しと、太字・箇条書きの頻度', () 
     { name: '段落をまたいでは数えない', req: '## A\n処理が速いです。値段が安いです。\n\n本体が軽いです。', want: [] },
     { name: '「でしょう」も数える', req: '## A\n速いでしょう。安いでしょう。軽いでしょう。', want: ['2:sentence-end-repeat'] },
     { name: 'リストの文は数えない', req: '## A\n- 速いです。\n- 安いです。\n- 軽いです。', want: [] },
+    { name: '字下げした段落の行は数え、項目の続きの行は数えない', req: '## A\n速いです。\n  安いです。\n  軽いです。\n\n- 速いです。\n  安いです。\n  軽いです。', want: ['4:sentence-end-repeat'] },
     { name: '箇条書きが多い', req: `## A\n${long}\n- 一\n- 二\n- 三`, want: ['1:excess-list'] },
     { name: '太字が多い', req: `## A\n${long}**一**と**二**と**三**と**四**を書く。`, want: ['1:excess-bold'] },
     { name: '300 字以下なら頻度は見ない', req: '## A\n短い文を書く。\n- 一\n- 二', want: [] },
