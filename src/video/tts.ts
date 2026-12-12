@@ -1,17 +1,18 @@
-// Narration audio, read aloud by macOS say. With --voice off, no audio is made and only captions are shown.
+// Narration audio, read aloud by a TTS engine from TTS_ENGINES (macOS say by default). With --voice off, no audio is made and only captions are shown.
 // Each sentence is synthesized as 22050 Hz mono 16-bit PCM and cached in EXPLAIN_HOME/cache/tts/ by sentence and voice,
 // so re-rendering does not synthesize again.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, mkdtempSync, readdirSync, statSync, utimesSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { availableParallelism, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export const SAMPLE_RATE = 22050;
 // Cache size limit: about 75 minutes at 22050 Hz 16-bit. Above it, the least recently used files are removed.
 export const CACHE_MAX_BYTES = 200 * 1024 * 1024;
-// say: read aloud with macOS say (default). off: no audio, captions only.
-export const VOICES = ['say', 'off'];
+export const IRODORI_MODEL = 'Aratako/Irodori-TTS-v5-Small';
+export const IRODORI_DEFAULT_VOICE = '落ち着いた、聞き取りやすい大人の声。';
 
 export interface TtsProvider {
   name: string;
@@ -20,6 +21,8 @@ export interface TtsProvider {
   synth: (text: string) => Promise<Int16Array>;
   // Checks the installed voices again before new audio is synthesized. It may change id.
   refresh?: () => void;
+  // Stops a background process started by synth, if any.
+  close?: () => void;
 }
 
 export interface EncodedAudio {
@@ -46,25 +49,46 @@ export class TtsError extends Error {
   }
 }
 
+export interface EngineOptions {
+  platform: NodeJS.Platform;
+  which: (cmd: string) => boolean;
+  env: NodeJS.ProcessEnv;
+  // The voice the user asked for, in the engine's own terms. Empty means the engine's default voice.
+  voiceName: string;
+  voiceFile?: string;
+  listVoice: () => string | undefined;
+  refDir: string;
+}
+
+// To add a TTS engine, add an entry here: the key becomes a --voice choice.
+export const TTS_ENGINES: Readonly<Record<string, (o: EngineOptions) => TtsProvider>> = Object.freeze({
+  say: sayProvider,
+  irodori: (o: EngineOptions) => irodoriProvider({ dir: o.env.EXPLAIN_IRODORI_DIR, which: o.which, voice: resolveIrodoriVoice(o.voiceName, o.refDir) }),
+});
+
+// off: no audio, captions only.
+export const VOICES = [...Object.keys(TTS_ENGINES), 'off'];
+
 // Picks the voice to use. Returns a provider, or null for captions only.
+export function pickProvider(
+  choice: string,
+  { platform = process.platform, which = hasCommand, voiceFile, listVoice = macVoice, env = process.env, voiceName = '', refDir = tmpdir() }: Partial<EngineOptions> = {},
+): TtsProvider | null {
+  if (choice === 'off') return null;
+  const engine = TTS_ENGINES[choice];
+  if (!engine) throw new TtsError(`読み上げ方「${choice}」はありません。選択肢：${VOICES.join(' | ')}`);
+  return engine({ platform, which, voiceFile, listVoice, env, voiceName: voiceName.trim(), refDir });
+}
+
 // Listing the voices (say -v '?') takes almost a second, so the choice is kept in voiceFile.
 // The kept voice only names cached audio. Before any new audio is synthesized, synthAll calls refresh(), which lists the voices again,
 // so a voice installed or removed since then is picked up before say runs.
-export function pickProvider(
-  choice: string,
-  { platform = process.platform, which = hasCommand, voiceFile, listVoice = macVoice }: {
-    platform?: NodeJS.Platform;
-    which?: (cmd: string) => boolean;
-    voiceFile?: string;
-    listVoice?: () => string | undefined;
-  } = {},
-): TtsProvider | null {
-  if (choice === 'off') return null;
+function sayProvider({ platform, which, voiceFile, listVoice, voiceName }: EngineOptions): TtsProvider {
   if (platform !== 'darwin' || !which('say')) {
     throw new TtsError('ナレーションの音声にはmacOSのsayが必要です');
   }
-  let voice: string | undefined;
-  let listed = false;
+  let voice: string | undefined = voiceName || undefined;
+  let listed = Boolean(voiceName);
   const refresh = () => {
     if (listed) return;
     listed = true;
@@ -78,7 +102,7 @@ export function pickProvider(
       }
     }
   };
-  const kept = voiceFile ? readKeptVoice(voiceFile) : null;
+  const kept = voiceName || !voiceFile ? null : readKeptVoice(voiceFile);
   if (kept) voice = kept.voice;
   else refresh();
   return {
@@ -97,7 +121,146 @@ export function pickProvider(
   };
 }
 
-// Reads the voice kept by pickProvider. Returns null when the file is missing or broken; voice is undefined for the OS default voice.
+export interface IrodoriVoice {
+  id: string;
+  referenceFile: string;
+  caption: string | null;
+}
+
+// A value ending in .wav is a recording to clone. Anything else describes the voice in words; that caption
+// generates the reference recording once, kept in refDir under its hash.
+export function resolveIrodoriVoice(value: string | undefined, refDir: string): IrodoriVoice {
+  const voice = value?.trim() || IRODORI_DEFAULT_VOICE;
+  if (/\.wav$/i.test(voice)) {
+    const referenceFile = resolve(voice);
+    if (!existsSync(referenceFile)) throw new TtsError(`声の録音（${referenceFile}）がありません`);
+    return { id: `irodori:v5-small:wav:${shortHash(readFileSync(referenceFile))}`, referenceFile, caption: null };
+  }
+  const hash = shortHash(voice);
+  return { id: `irodori:v5-small:caption:${hash}`, referenceFile: join(refDir, `irodori-ref-${hash}.wav`), caption: voice };
+}
+
+const shortHash = (data: string | Buffer): string => createHash('sha1').update(data).digest('hex').slice(0, 12);
+
+function irodoriProvider({ dir, which, voice }: { dir: string | undefined; which: (cmd: string) => boolean; voice: IrodoriVoice }): TtsProvider {
+  if (!dir) throw new TtsError('Irodori-TTSで読み上げるには、環境変数EXPLAIN_IRODORI_DIRに、uv sync済みのIrodori-TTSのリポジトリを指定してください');
+  if (!existsSync(join(dir, 'irodori_tts'))) throw new TtsError(`EXPLAIN_IRODORI_DIR（${dir}）にIrodori-TTSのリポジトリがありません`);
+  if (!which('uv')) throw new TtsError('Irodori-TTSを動かすにはuvが必要です');
+  let worker: IrodoriWorker | null = null;
+  return {
+    name: 'irodori',
+    id: voice.id,
+    concurrency: 1,
+    synth: (text) => withTemp(async (file) => {
+      worker ??= startIrodoriWorker(dir, voice);
+      await worker.request({ text: irodoriText(text), out: file });
+      return readWav(readFileSync(file));
+    }),
+    close: () => {
+      worker?.close();
+      worker = null;
+    },
+  };
+}
+
+// Irodori-TTS reads [...] and <...> as tags, so narration text uses the full-width brackets instead.
+export function irodoriText(text: string): string {
+  return `[calm, measured narration]${text.replace(/\[/g, '［').replace(/\]/g, '］').replace(/</g, '＜').replace(/>/g, '＞')}`;
+}
+
+interface IrodoriWorker {
+  request: (job: { text: string; out: string }) => Promise<void>;
+  close: () => void;
+}
+
+// Library output goes to stderr so that stdout carries only the answers.
+const IRODORI_WORKER = String.raw`
+import json, os, sys
+answers = os.fdopen(os.dup(1), "w", buffering=1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+import torch, torchaudio
+from irodori_tts.inference_runtime import InferenceRuntime, RuntimeKey, SamplingRequest, download_hf_checkpoint
+
+cfg = json.loads(sys.argv[1])
+device = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+rt = InferenceRuntime.from_key(RuntimeKey(checkpoint=str(download_hf_checkpoint(cfg["model"])), model_device=device))
+STYLE = "落ち着いたナレーション。一定のペースで、明瞭に語る。"
+SEED = 1
+
+def save(req, out):
+    res = rt.synthesize(req)
+    audio = res.audio.detach().float().cpu()
+    if audio.dim() == 1:
+        audio = audio.unsqueeze(0)
+    audio = torchaudio.functional.resample(audio, res.sample_rate, cfg["rate"]).clamp(-1, 1)
+    tmp = out + ".tmp.wav"
+    torchaudio.save(tmp, audio, cfg["rate"], encoding="PCM_S", bits_per_sample=16)
+    os.replace(tmp, out)
+
+def ensure_reference_voice(path, caption):
+    if os.path.exists(path) or caption is None:
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    save(SamplingRequest(
+        text="[calm, measured narration]この動画では、仕組みを順番に、わかりやすく説明します。",
+        voice_caption=caption,
+        style_caption=STYLE,
+        seed=SEED,
+    ), path)
+
+def narrate_in_reference_voice(text, ref, out):
+    save(SamplingRequest(text=text, ref_wav=ref, style_caption=STYLE, seed=SEED), out)
+
+reference_voice = cfg["ref"]
+ensure_reference_voice(reference_voice, cfg["caption"])
+
+for line in sys.stdin:
+    job = json.loads(line)
+    try:
+        narrate_in_reference_voice(job["text"], reference_voice, job["out"])
+        answers.write(json.dumps({"ok": True}) + "\n")
+    except Exception as e:
+        answers.write(json.dumps({"error": str(e)[:300]}) + "\n")
+`;
+
+function startIrodoriWorker(dir: string, voice: IrodoriVoice): IrodoriWorker {
+  const cfg = JSON.stringify({ model: IRODORI_MODEL, ref: voice.referenceFile, caption: voice.caption, rate: SAMPLE_RATE });
+  // The repository is not installed as a package, so Python must start in it to import irodori_tts.
+  const p = spawn('uv', ['run', '--no-sync', 'python', '-c', IRODORI_WORKER, cfg], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+  const waiting: { resolve: () => void; reject: (e: Error) => void }[] = [];
+  let err = '';
+  let failure: TtsError | null = null;
+  p.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+  createInterface({ input: p.stdout }).on('line', (line) => {
+    const job = waiting.shift();
+    if (!job) return;
+    let answer: { ok?: boolean; error?: string };
+    try {
+      answer = JSON.parse(line);
+    } catch {
+      answer = { error: line.slice(0, 200) };
+    }
+    if (answer.ok) job.resolve();
+    else job.reject(new TtsError(`Irodori-TTSが失敗しました：${answer.error ?? line.slice(0, 200)}`));
+  });
+  const stop = (message: string) => {
+    failure ??= new TtsError(message);
+    for (const job of waiting.splice(0)) job.reject(failure);
+  };
+  p.on('error', (e) => stop(`Irodori-TTSを起動できません：${e.message}`));
+  p.on('close', (code) => stop(`Irodori-TTSが止まりました（${code}）：${err.trim().split('\n').slice(-3).join(' ').slice(-300)}`));
+  return {
+    request: (job) => new Promise((resolve, reject) => {
+      if (failure) return reject(failure);
+      waiting.push({ resolve, reject });
+      p.stdin.write(`${JSON.stringify(job)}\n`);
+    }),
+    close: () => p.stdin.end(),
+  };
+}
+
+// Reads the voice kept by sayProvider. Returns null when the file is missing or broken; voice is undefined for the OS default voice.
 function readKeptVoice(file: string): { voice: string | undefined } | null {
   try {
     const data: unknown = JSON.parse(readFileSync(file, 'utf8'));
@@ -187,7 +350,7 @@ function resample(input: Int16Array | { rate: number; samples: Int16Array }): In
 // Synthesizes all narration, with caching and a concurrency limit. Returns one Int16Array per text.
 export async function synthAll(
   texts: readonly string[],
-  provider: Pick<TtsProvider, 'id' | 'concurrency' | 'synth' | 'refresh'>,
+  provider: Pick<TtsProvider, 'id' | 'concurrency' | 'synth' | 'refresh' | 'close'>,
   { cacheDir }: { cacheDir?: string } = {},
 ): Promise<Int16Array[]> {
   if (cacheDir) mkdirSync(cacheDir, { recursive: true });
@@ -212,7 +375,11 @@ export async function synthAll(
       if (file) writeFileSync(file, Buffer.from(clip.buffer, clip.byteOffset, clip.byteLength));
     }
   };
-  await Promise.all(Array.from({ length: Math.min(provider.concurrency ?? 2, texts.length) }, worker));
+  try {
+    await Promise.all(Array.from({ length: Math.min(provider.concurrency ?? 2, texts.length) }, worker));
+  } finally {
+    provider.close?.();
+  }
   if (cacheDir) pruneCache(cacheDir);
   return results;
 }

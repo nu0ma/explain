@@ -17,11 +17,12 @@ export class ConfigError extends Error {
 
 export type ConfigSpec =
   | { type: 'bool'; default: boolean; label: string }
-  | { type: 'enum'; choices: readonly string[]; default: string; label: string };
+  | { type: 'enum'; choices: readonly string[]; default: string; label: string }
+  | { type: 'string'; default: string; label: string };
 
-export type ConfigKey = 'open' | 'theme' | 'mode' | 'style' | 'voice';
+export type ConfigKey = 'open' | 'theme' | 'mode' | 'style' | 'voice' | 'voice-name';
 
-export type ConfigValues = { open: boolean; theme: string; mode: string; style: string; voice: string };
+export type ConfigValues = { open: boolean; theme: string; mode: string; style: string; voice: string; 'voice-name': string };
 
 export type ConfigValue = ConfigValues[ConfigKey];
 
@@ -34,7 +35,8 @@ export const CONFIG_KEYS: Readonly<Record<ConfigKey, ConfigSpec>> = Object.freez
   theme: { type: 'enum', choices: CHOICES.theme, default: 'blueprint', label: '既定のテーマ' },
   mode: { type: 'enum', choices: CHOICES.mode, default: 'auto', label: '既定の配色' },
   style: { type: 'enum', choices: CHOICES.style, default: '80', label: 'STE 検査の厳しさ' },
-  voice: { type: 'enum', choices: VOICES, default: 'say', label: '動画のナレーション音声（say：macOSのsayで読み上げる、off：字幕だけ）' },
+  voice: { type: 'enum', choices: VOICES, default: 'say', label: '動画のナレーションの読み上げ方（say：macOSのsay、irodori：Irodori-TTS v5 Small、off：字幕だけ）' },
+  'voice-name': { type: 'string', default: '', label: '声。sayでは声の名前（Kyokoなど）。irodoriでは.wavの録音か、声の説明。空なら読み上げ方ごとの既定の声' },
 });
 
 export function isConfigKey(key: string): key is ConfigKey {
@@ -70,6 +72,7 @@ function coerce(key: string, raw: unknown): ConfigValue {
     throw new ConfigError(`${key} には on か off を指定してください`);
   }
   const v = String(raw).trim();
+  if (spec.type === 'string') return v;
   if (!spec.choices.includes(v)) throw new ConfigError(`${key} の値 "${v}" は使えません。選択肢：${spec.choices.join(' | ')}`);
   return v;
 }
