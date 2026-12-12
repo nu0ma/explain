@@ -35,14 +35,14 @@ https://github.com/user-attachments/assets/1b36b279-ffea-496c-b2ee-9e6c4d920ac0
 
 3. The agent writes a Markdown script, renders it with the bundled CLI, fixes what the CLI reports, and gives you the path of the page.
 
-Runs on macOS and Linux; Windows is not supported. Needs only Node 24.21+. `--png` and `--mp4` also use Chrome, MP4 export uses ffmpeg, and narration uses [Irodori-TTS v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) by default, which you set up yourself (see [Use the CLI directly](#use-the-cli-directly)). Without it, `explain video` stops with an error; use `--voice say` (macOS) or `--voice off` (subtitles only).
+Runs on macOS and Linux; Windows is not supported. Needs only Node 24.21+. `--png` and `--mp4` also use Chrome, MP4 export uses ffmpeg, and narration uses macOS `say` by default. [Irodori-TTS v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) is also available with `--voice irodori` after you set it up (see [Use the CLI directly](#use-the-cli-directly)).
 
 ## Why explain
 
 | | |
 | --- | --- |
 | **Instant** | A page in 0.08 s. An 84-second 1080p narrated video in 17 s. |
-| **Zero dependencies** | One 177 KB file. Just Node for pages. No API keys; video narration runs on a local TTS model you install. |
+| **Zero dependencies** | One 177 KB file. Just Node. No API keys, no external TTS service. |
 | **Agent-native** | The agent writes the script. The CLI lays it out, checks the prose, and returns a JSON report of what to fix. |
 | **Self-contained output** | One HTML file per page, with no network requests. `--static` drops every `<script>`. |
 | **Japanese first** | Built for one engineer who works in Japanese. Output and messages are Japanese only. |
@@ -192,9 +192,10 @@ explain cache [clear]                               # show (or clear) the narrat
 
 - Output goes to `~/.explain/pages/` and `~/.explain/videos/`; settings live in `~/.explain/config.json`. Set `EXPLAIN_HOME` to change the location. If only `~/.explain-cli/` (the directory from before the rename) exists, the CLI keeps using it.
 - `pnpm run build` writes `skills/explain/scripts/explain.mjs`, a single file that bundles all dependencies. It runs on its own with Node 24.21 or later. The bundle is committed so that the plugin works without `pnpm install`; rebuild it whenever `src/` changes, because CI fails when it differs from the build output. The sources are TypeScript and run directly on Node without a build step.
-- Video narration is synthesized locally by [Irodori-TTS v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) (`--voice irodori`, the default). Clone [Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS), run `uv sync --extra cpu` (or the extra for your GPU) in it, and set `EXPLAIN_IRODORI_DIR` to the clone. The model loads once per video and takes a few seconds per sentence on Apple silicon (an 84-second video took about 90 s the first time). The first run generates a reference voice and keeps it in the narration cache, so every sentence and every video uses the same voice.
-- Without this setup (no `EXPLAIN_IRODORI_DIR`, no clone, or no `uv`), `explain video` stops with an error and suggests `--voice off`. To make another voice the default, run `explain config set voice say` or `explain config set voice off`.
-- `--voice say` uses macOS `say` with a Japanese voice (Kyoko, Eddy, Flo, or Reed, in that order), and `--voice off` makes a subtitles-only video. No external TTS service or API key is used.
+- `--voice` picks how narration is read aloud: `say` (the default) uses macOS `say`, `irodori` uses [Irodori-TTS v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) locally, and `off` makes a subtitles-only video. No external TTS service or API key is used. Set the default with `explain config set voice <value>`.
+- `--voice-name` (or `explain config set voice-name <value>`) picks the voice. With `say`, it is a voice name such as `Kyoko`; without it, the CLI looks for a Japanese voice (Kyoko, Eddy, Flo, or Reed, in that order). With `irodori`, a value ending in `.wav` is a recording whose voice is cloned, and any other value describes the voice in words, for example `低めで落ち着いた男性の声。`. A described voice is generated once and kept in the narration cache, so every sentence and every video uses the same voice. The cache key includes the voice, so changing it never mixes old audio in.
+- To use `irodori`, clone [Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS), run `uv sync --extra cpu` (or the extra for your GPU) in it, and set `EXPLAIN_IRODORI_DIR` to the clone. The model loads once per video and takes a few seconds per sentence on Apple silicon (an 84-second video took about 90 s the first time). Without this setup, `--voice irodori` stops with an error.
+- Each engine is one entry in `TTS_ENGINES` in `src/video/tts.ts`. To add another TTS engine, add an entry that returns a provider; its key becomes a `--voice` choice.
 - `--png` and `--mp4` use the installed Chrome, Chromium, Edge, or Brave. Set `EXPLAIN_CHROME` to use another binary. Pointing it to `chrome-headless-shell` (for example, from `npx @puppeteer/browsers install chrome-headless-shell@stable` or the Playwright cache) cuts the browser launch from about 0.5 s to about 0.1 s, which makes `--png` noticeably faster. The CLI does not pick the headless shell on its own: its version can differ from the installed Chrome, and layout checks and images can then differ by a few pixels.
 
 </details>

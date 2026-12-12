@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { parseVideo, estimateSeconds, buildTimeline, allBeats, TIMING } from '../src/video/script.ts';
 import { renderVideo, videoMode, VIDEO_UI } from '../src/video/render.ts';
 import type { RenderVideoOptions } from '../src/video/render.ts';
-import { readWav, wav, mixTrack, trimSilence, synthAll, pickProvider, pickMacVoice, irodoriText, compressAudio, hasCommand, cacheStats, pruneCache, TtsError, SAMPLE_RATE } from '../src/video/tts.ts';
+import { readWav, wav, mixTrack, trimSilence, synthAll, pickProvider, pickMacVoice, irodoriText, resolveIrodoriVoice, IRODORI_DEFAULT_VOICE, compressAudio, hasCommand, cacheStats, pruneCache, TtsError, SAMPLE_RATE } from '../src/video/tts.ts';
 import type { TtsProvider } from '../src/video/tts.ts';
 import { findChrome } from '../src/video/export.ts';
 import { renderDoc } from '../src/render.ts';
@@ -165,7 +165,25 @@ test('pickProvider: irodoriはリポジトリとuvがあるときだけ使え、
   mkdirSync(join(repo, 'irodori_tts'));
   assert.throws(() => pickProvider('irodori', { which: () => false, env: { EXPLAIN_IRODORI_DIR: repo } }), /uvが必要です/);
   const p = pickProvider('irodori', { which: () => true, env: { EXPLAIN_IRODORI_DIR: repo } });
-  assert.deepEqual({ name: p?.name, id: p?.id, concurrency: p?.concurrency }, { name: 'irodori', id: 'irodori:v5-small:1', concurrency: 1 });
+  assert.deepEqual({ name: p?.name, concurrency: p?.concurrency }, { name: 'irodori', concurrency: 1 });
+  assert.match(p?.id ?? '', /^irodori:v5-small:caption:[0-9a-f]{12}$/);
+});
+
+test('resolveIrodoriVoice: .wav は録音の声をまね、それ以外は声の説明から参照音声を作る。声が変わると id も変わる', () => {
+  const refDir = mkdtempSync(join(dir, 'irodori-ref-'));
+  const wavFile = join(refDir, 'me.WAV');
+  writeFileSync(wavFile, wav(new Int16Array(100).fill(1000)));
+  const recorded = resolveIrodoriVoice(wavFile, refDir);
+  assert.deepEqual({ ...recorded, id: recorded.id.replace(/[0-9a-f]{12}$/, 'HASH') }, { id: 'irodori:v5-small:wav:HASH', referenceFile: wavFile, caption: null });
+  assert.throws(() => resolveIrodoriVoice(join(refDir, 'none.wav'), refDir), /声の録音（.+none\.wav）がありません/);
+  const described = resolveIrodoriVoice(' 低めで落ち着いた男性の声。 ', refDir);
+  assert.equal(described.caption, '低めで落ち着いた男性の声。');
+  assert.match(described.referenceFile, /irodori-ref-[0-9a-f]{12}\.wav$/);
+  assert.equal(described.referenceFile.startsWith(refDir), true);
+  const fallback = resolveIrodoriVoice('', refDir);
+  assert.equal(fallback.caption, IRODORI_DEFAULT_VOICE);
+  assert.equal(new Set([recorded.id, described.id, fallback.id]).size, 3);
+  assert.deepEqual(resolveIrodoriVoice(undefined, refDir), fallback);
 });
 
 test('irodoriText: 話し方のタグを付け、本文の括弧はタグとして読まれないよう全角にする', () => {
@@ -183,6 +201,17 @@ test('synthAll: 合成のあとに close を呼ぶ。合成が失敗しても呼
     await synthAll(['一文'], p).catch(() => {});
     assert.equal(closed, 1, name);
   }
+});
+
+test('pickProvider: sayで声の名前を指定すると、声の一覧を取らずにその声を使う', () => {
+  let lists = 0;
+  const p = pickProvider('say', { platform: 'darwin', which: () => true, voiceName: ' Eddy ', listVoice: () => { lists++; return 'Kyoko'; } });
+  p?.refresh?.();
+  assert.deepEqual({ id: p?.id, lists }, { id: 'say:Eddy', lists: 0 });
+});
+
+test('pickProvider: TTS_ENGINES にない読み上げ方はエラー', () => {
+  assert.throws(() => pickProvider('robot'), /読み上げ方「robot」はありません。選択肢：say \| irodori \| off/);
 });
 
 test('pickProvider: 選んだ声をファイルに残し、次からは声の一覧を取らない。refresh で一覧を 1 回だけ取り直す', () => {
@@ -367,6 +396,8 @@ test('cli help video / config voice', async () => {
   const set = await run(['config', 'set', 'voice', 'off']);
   assert.equal(set.code, 0, set.err);
   assert.match((await run(['config', 'get', 'voice'])).out, /^off/);
+  assert.equal((await run(['config', 'set', 'voice-name', '低めで落ち着いた男性の声。'])).code, 0);
+  assert.match((await run(['config', 'get', 'voice-name'])).out, /^低めで落ち着いた男性の声。/);
 });
 
 test('findChrome: EXPLAIN_CHROME を優先する', () => {
@@ -377,11 +408,11 @@ test('findChrome: EXPLAIN_CHROME を優先する', () => {
 const E2E = process.env.EXPLAIN_E2E === '1';
 
 test('e2e: Irodori-TTSで実際の音声を合成し、同じ参照音声を使い回す', { skip: !E2E || !process.env.EXPLAIN_IRODORI_DIR }, async () => {
-  const refFile = join(mkdtempSync(join(dir, 'irodori-e2e-')), 'ref.wav');
-  const p = pickProvider('irodori', { refFile });
+  const refDir = mkdtempSync(join(dir, 'irodori-e2e-'));
+  const p = pickProvider('irodori', { refDir, voiceName: '低めで落ち着いた男性の声。' });
   assert.ok(p);
   const clips = await synthAll(['こんにちは。', '[Client] が接続する。'], p);
-  assert.ok(existsSync(refFile), '参照音声を残す');
+  assert.equal(readdirSync(refDir).filter((f) => /^irodori-ref-[0-9a-f]{12}\.wav$/.test(f)).length, 1, '参照音声を残す');
   for (const c of clips) assert.ok(c.length > SAMPLE_RATE * 0.3, `音声の長さ ${c.length}`);
 });
 
