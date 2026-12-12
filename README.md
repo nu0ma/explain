@@ -35,14 +35,14 @@ https://github.com/user-attachments/assets/1b36b279-ffea-496c-b2ee-9e6c4d920ac0
 
 3. The agent writes a Markdown script, renders it with the bundled CLI, fixes what the CLI reports, and gives you the path of the page.
 
-Runs on macOS and Linux; Windows is not supported. Needs only Node 24.21+. `--png` and `--mp4` also use Chrome, MP4 export uses ffmpeg, and narration uses macOS `say`.
+Runs on macOS and Linux; Windows is not supported. Needs only Node 24.21+. `--png` and `--mp4` also use Chrome, MP4 export uses ffmpeg, and narration uses [Irodori-TTS v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) (or macOS `say` with `--voice say`).
 
 ## Why explain
 
 | | |
 | --- | --- |
 | **Instant** | A page in 0.08 s. An 84-second 1080p narrated video in 17 s. |
-| **Zero dependencies** | One 177 KB file. Just Node. No API keys, no external TTS service. |
+| **Zero dependencies** | One 177 KB file. Just Node. No API keys; narration runs on a local TTS model. |
 | **Agent-native** | The agent writes the script. The CLI lays it out, checks the prose, and returns a JSON report of what to fix. |
 | **Self-contained output** | One HTML file per page, with no network requests. `--static` drops every `<script>`. |
 | **Japanese first** | Built for one engineer who works in Japanese. Output and messages are Japanese only. |
@@ -192,7 +192,8 @@ explain cache [clear]                               # show (or clear) the narrat
 
 - Output goes to `~/.explain/pages/` and `~/.explain/videos/`; settings live in `~/.explain/config.json`. Set `EXPLAIN_HOME` to change the location. If only `~/.explain-cli/` (the directory from before the rename) exists, the CLI keeps using it.
 - `pnpm run build` writes `skills/explain/scripts/explain.mjs`, a single file that bundles all dependencies. It runs on its own with Node 24.21 or later. The bundle is committed so that the plugin works without `pnpm install`; rebuild it whenever `src/` changes, because CI fails when it differs from the build output. The sources are TypeScript and run directly on Node without a build step.
-- Video narration is synthesized only with macOS `say`, using a Japanese voice (Kyoko, Eddy, Flo, or Reed, in that order). No external TTS service or API key is used. On other platforms, use `--voice off` for a subtitles-only video.
+- Video narration is synthesized locally by [Irodori-TTS v5 Small](https://huggingface.co/Aratako/Irodori-TTS-v5-Small) (`--voice irodori`, the default). Clone [Aratako/Irodori-TTS](https://github.com/Aratako/Irodori-TTS), run `uv sync --extra cpu` (or the extra for your GPU) in it, and set `EXPLAIN_IRODORI_DIR` to the clone. The model loads once per video and takes a few seconds per sentence on Apple silicon (an 84-second video took about 90 s the first time). The first run generates a reference voice and keeps it in the narration cache, so every sentence and every video uses the same voice.
+- `--voice say` uses macOS `say` with a Japanese voice (Kyoko, Eddy, Flo, or Reed, in that order), and `--voice off` makes a subtitles-only video. No external TTS service or API key is used.
 - `--png` and `--mp4` use the installed Chrome, Chromium, Edge, or Brave. Set `EXPLAIN_CHROME` to use another binary. Pointing it to `chrome-headless-shell` (for example, from `npx @puppeteer/browsers install chrome-headless-shell@stable` or the Playwright cache) cuts the browser launch from about 0.5 s to about 0.1 s, which makes `--png` noticeably faster. The CLI does not pick the headless shell on its own: its version can differ from the installed Chrome, and layout checks and images can then differ by a few pixels.
 
 </details>
@@ -238,7 +239,7 @@ Then ask your agent to apply yomiyasu to the script, and run `explain lint` agai
 
 ```sh
 pnpm install
-pnpm test                        # unit tests; EXPLAIN_E2E=1 also runs the Chrome, say, and ffmpeg tests (CI runs them on macOS)
+pnpm test                        # unit tests; EXPLAIN_E2E=1 also runs the Chrome, say, and ffmpeg tests (CI runs them on macOS), and the Irodori-TTS test when EXPLAIN_IRODORI_DIR is set
 pnpm run build                   # rebuild skills/explain/scripts/explain.mjs and commit it
 claude plugin validate .
 ```
@@ -256,7 +257,7 @@ claude plugin eval . --judge-model sonnet --allow-tools 'Bash(node:*)' Write --t
 
 - Cases in `quality` grade the script the agent wrote; `trigger` and `quiet` check that the skill loads only when it should; `args` checks `/explain config`.
 - The default judge (haiku) fails good video scripts too often, so pass `--judge-model sonnet`.
-- The eval sandbox cannot start Chrome or macOS `say`, so `--png` falls back to no image and videos get subtitles only. The graders read the script and the CLI report, not the images.
+- The eval sandbox cannot start Chrome, Irodori-TTS, or macOS `say`, so `--png` falls back to no image and videos get subtitles only. The graders read the script and the CLI report, not the images.
 
 Each case runs 3 times with the plugin and 3 times without it by default, and every run uses model credit, so the suite runs locally and not in CI.
 

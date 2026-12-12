@@ -1,17 +1,19 @@
-// Narration audio, read aloud by macOS say. With --voice off, no audio is made and only captions are shown.
+// Narration audio, read aloud by Irodori-TTS v5 Small (default) or macOS say. With --voice off, no audio is made and only captions are shown.
 // Each sentence is synthesized as 22050 Hz mono 16-bit PCM and cached in EXPLAIN_HOME/cache/tts/ by sentence and voice,
 // so re-rendering does not synthesize again.
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, mkdtempSync, readdirSync, statSync, utimesSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { availableParallelism, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 export const SAMPLE_RATE = 22050;
 // Cache size limit: about 75 minutes at 22050 Hz 16-bit. Above it, the least recently used files are removed.
 export const CACHE_MAX_BYTES = 200 * 1024 * 1024;
-// say: read aloud with macOS say (default). off: no audio, captions only.
-export const VOICES = ['say', 'off'];
+// irodori: read aloud with Irodori-TTS v5 Small (default). say: read aloud with macOS say. off: no audio, captions only.
+export const VOICES = ['irodori', 'say', 'off'];
+export const IRODORI_MODEL = 'Aratako/Irodori-TTS-v5-Small';
 
 export interface TtsProvider {
   name: string;
@@ -20,6 +22,8 @@ export interface TtsProvider {
   synth: (text: string) => Promise<Int16Array>;
   // Checks the installed voices again before new audio is synthesized. It may change id.
   refresh?: () => void;
+  // Stops a background process started by synth, if any.
+  close?: () => void;
 }
 
 export interface EncodedAudio {
@@ -52,14 +56,17 @@ export class TtsError extends Error {
 // so a voice installed or removed since then is picked up before say runs.
 export function pickProvider(
   choice: string,
-  { platform = process.platform, which = hasCommand, voiceFile, listVoice = macVoice }: {
+  { platform = process.platform, which = hasCommand, voiceFile, listVoice = macVoice, env = process.env, refFile }: {
     platform?: NodeJS.Platform;
     which?: (cmd: string) => boolean;
     voiceFile?: string;
     listVoice?: () => string | undefined;
+    env?: NodeJS.ProcessEnv;
+    refFile?: string;
   } = {},
 ): TtsProvider | null {
   if (choice === 'off') return null;
+  if (choice === 'irodori') return irodoriProvider({ dir: env.EXPLAIN_IRODORI_DIR, which, refFile: refFile ?? join(tmpdir(), 'explain-irodori-ref.wav') });
   if (platform !== 'darwin' || !which('say')) {
     throw new TtsError('ナレーションの音声にはmacOSのsayが必要です');
   }
@@ -94,6 +101,116 @@ export function pickProvider(
       await run('say', [...(voice ? ['-v', voice] : []), '-o', file, '--file-format=WAVE', `--data-format=LEI16@${SAMPLE_RATE}`, '-f', input]);
       return readWav(readFileSync(file));
     }),
+  };
+}
+
+function irodoriProvider({ dir, which, refFile }: { dir: string | undefined; which: (cmd: string) => boolean; refFile: string }): TtsProvider {
+  if (!dir) throw new TtsError('Irodori-TTSで読み上げるには、環境変数EXPLAIN_IRODORI_DIRに、uv sync済みのIrodori-TTSのリポジトリを指定してください');
+  if (!existsSync(join(dir, 'irodori_tts'))) throw new TtsError(`EXPLAIN_IRODORI_DIR（${dir}）にIrodori-TTSのリポジトリがありません`);
+  if (!which('uv')) throw new TtsError('Irodori-TTSを動かすにはuvが必要です');
+  let worker: IrodoriWorker | null = null;
+  return {
+    name: 'irodori',
+    id: 'irodori:v5-small:1',
+    concurrency: 1,
+    synth: (text) => withTemp(async (file) => {
+      worker ??= startIrodori(dir, refFile);
+      await worker.request({ text: irodoriText(text), out: file });
+      return readWav(readFileSync(file));
+    }),
+    close: () => {
+      worker?.close();
+      worker = null;
+    },
+  };
+}
+
+// Irodori-TTS reads [...] and <...> as tags, so narration text uses the full-width brackets instead.
+export function irodoriText(text: string): string {
+  return `[calm, measured narration]${text.replace(/\[/g, '［').replace(/\]/g, '］').replace(/</g, '＜').replace(/>/g, '＞')}`;
+}
+
+interface IrodoriWorker {
+  request: (job: { text: string; out: string }) => Promise<void>;
+  close: () => void;
+}
+
+// Library output goes to stderr so that stdout carries only the answers.
+const IRODORI_WORKER = String.raw`
+import json, os, sys
+answers = os.fdopen(os.dup(1), "w", buffering=1)
+os.dup2(2, 1)
+sys.stdout = sys.stderr
+import torch, torchaudio
+from irodori_tts.inference_runtime import InferenceRuntime, RuntimeKey, SamplingRequest, download_hf_checkpoint
+
+cfg = json.loads(sys.argv[1])
+device = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+rt = InferenceRuntime.from_key(RuntimeKey(checkpoint=str(download_hf_checkpoint(cfg["model"])), model_device=device))
+style = "落ち着いたナレーション。一定のペースで、明瞭に語る。"
+
+def save(req, out):
+    res = rt.synthesize(req)
+    audio = res.audio.detach().float().cpu()
+    if audio.dim() == 1:
+        audio = audio.unsqueeze(0)
+    audio = torchaudio.functional.resample(audio, res.sample_rate, cfg["rate"]).clamp(-1, 1)
+    tmp = out + ".tmp.wav"
+    torchaudio.save(tmp, audio, cfg["rate"], encoding="PCM_S", bits_per_sample=16)
+    os.replace(tmp, out)
+
+ref = cfg["ref"]
+if not os.path.exists(ref):
+    os.makedirs(os.path.dirname(ref), exist_ok=True)
+    save(SamplingRequest(
+        text="[calm, measured narration]この動画では、仕組みを順番に、わかりやすく説明します。",
+        voice_caption="落ち着いた、聞き取りやすい大人の声。",
+        style_caption=style,
+        seed=1,
+    ), ref)
+
+for line in sys.stdin:
+    job = json.loads(line)
+    try:
+        save(SamplingRequest(text=job["text"], ref_wav=ref, style_caption=style, seed=1), job["out"])
+        answers.write(json.dumps({"ok": True}) + "\n")
+    except Exception as e:
+        answers.write(json.dumps({"error": str(e)[:300]}) + "\n")
+`;
+
+function startIrodori(dir: string, ref: string): IrodoriWorker {
+  const cfg = JSON.stringify({ model: IRODORI_MODEL, ref: resolve(ref), rate: SAMPLE_RATE });
+  // The repository is not installed as a package, so Python must start in it to import irodori_tts.
+  const p = spawn('uv', ['run', '--no-sync', 'python', '-c', IRODORI_WORKER, cfg], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+  const waiting: { resolve: () => void; reject: (e: Error) => void }[] = [];
+  let err = '';
+  let failure: TtsError | null = null;
+  p.stderr.on('data', (d) => { err = (err + d).slice(-2000); });
+  createInterface({ input: p.stdout }).on('line', (line) => {
+    const job = waiting.shift();
+    if (!job) return;
+    let answer: { ok?: boolean; error?: string };
+    try {
+      answer = JSON.parse(line);
+    } catch {
+      answer = { error: line.slice(0, 200) };
+    }
+    if (answer.ok) job.resolve();
+    else job.reject(new TtsError(`Irodori-TTSが失敗しました：${answer.error ?? line.slice(0, 200)}`));
+  });
+  const stop = (message: string) => {
+    failure ??= new TtsError(message);
+    for (const job of waiting.splice(0)) job.reject(failure);
+  };
+  p.on('error', (e) => stop(`Irodori-TTSを起動できません：${e.message}`));
+  p.on('close', (code) => stop(`Irodori-TTSが止まりました（${code}）：${err.trim().split('\n').slice(-3).join(' ').slice(-300)}`));
+  return {
+    request: (job) => new Promise((resolve, reject) => {
+      if (failure) return reject(failure);
+      waiting.push({ resolve, reject });
+      p.stdin.write(`${JSON.stringify(job)}\n`);
+    }),
+    close: () => p.stdin.end(),
   };
 }
 
@@ -187,7 +304,7 @@ function resample(input: Int16Array | { rate: number; samples: Int16Array }): In
 // Synthesizes all narration, with caching and a concurrency limit. Returns one Int16Array per text.
 export async function synthAll(
   texts: readonly string[],
-  provider: Pick<TtsProvider, 'id' | 'concurrency' | 'synth' | 'refresh'>,
+  provider: Pick<TtsProvider, 'id' | 'concurrency' | 'synth' | 'refresh' | 'close'>,
   { cacheDir }: { cacheDir?: string } = {},
 ): Promise<Int16Array[]> {
   if (cacheDir) mkdirSync(cacheDir, { recursive: true });
@@ -212,7 +329,11 @@ export async function synthAll(
       if (file) writeFileSync(file, Buffer.from(clip.buffer, clip.byteOffset, clip.byteLength));
     }
   };
-  await Promise.all(Array.from({ length: Math.min(provider.concurrency ?? 2, texts.length) }, worker));
+  try {
+    await Promise.all(Array.from({ length: Math.min(provider.concurrency ?? 2, texts.length) }, worker));
+  } finally {
+    provider.close?.();
+  }
   if (cacheDir) pruneCache(cacheDir);
   return results;
 }

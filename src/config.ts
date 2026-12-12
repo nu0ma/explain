@@ -34,7 +34,7 @@ export const CONFIG_KEYS: Readonly<Record<ConfigKey, ConfigSpec>> = Object.freez
   theme: { type: 'enum', choices: CHOICES.theme, default: 'blueprint', label: '既定のテーマ' },
   mode: { type: 'enum', choices: CHOICES.mode, default: 'auto', label: '既定の配色' },
   style: { type: 'enum', choices: CHOICES.style, default: '80', label: 'STE 検査の厳しさ' },
-  voice: { type: 'enum', choices: VOICES, default: 'say', label: '動画のナレーション音声（say：macOSのsayで読み上げる、off：字幕だけ）' },
+  voice: { type: 'enum', choices: VOICES, default: 'irodori', label: '動画のナレーション音声（irodori：Irodori-TTS v5 Smallで読み上げる、say：macOSのsayで読み上げる、off：字幕だけ）' },
 });
 
 export function isConfigKey(key: string): key is ConfigKey {
