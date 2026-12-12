@@ -114,7 +114,7 @@ function irodoriProvider({ dir, which, refFile }: { dir: string | undefined; whi
     id: 'irodori:v5-small:1',
     concurrency: 1,
     synth: (text) => withTemp(async (file) => {
-      worker ??= startIrodori(dir, refFile);
+      worker ??= startIrodoriWorker(dir, refFile);
       await worker.request({ text: irodoriText(text), out: file });
       return readWav(readFileSync(file));
     }),
@@ -147,7 +147,9 @@ from irodori_tts.inference_runtime import InferenceRuntime, RuntimeKey, Sampling
 cfg = json.loads(sys.argv[1])
 device = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
 rt = InferenceRuntime.from_key(RuntimeKey(checkpoint=str(download_hf_checkpoint(cfg["model"])), model_device=device))
-style = "落ち着いたナレーション。一定のペースで、明瞭に語る。"
+STYLE = "落ち着いたナレーション。一定のペースで、明瞭に語る。"
+NARRATOR_CAPTION = "落ち着いた、聞き取りやすい大人の声。"
+SEED = 1
 
 def save(req, out):
     res = rt.synthesize(req)
@@ -159,27 +161,34 @@ def save(req, out):
     torchaudio.save(tmp, audio, cfg["rate"], encoding="PCM_S", bits_per_sample=16)
     os.replace(tmp, out)
 
-ref = cfg["ref"]
-if not os.path.exists(ref):
-    os.makedirs(os.path.dirname(ref), exist_ok=True)
+def ensure_reference_voice(path):
+    if os.path.exists(path):
+        return
+    os.makedirs(os.path.dirname(path), exist_ok=True)
     save(SamplingRequest(
         text="[calm, measured narration]この動画では、仕組みを順番に、わかりやすく説明します。",
-        voice_caption="落ち着いた、聞き取りやすい大人の声。",
-        style_caption=style,
-        seed=1,
-    ), ref)
+        voice_caption=NARRATOR_CAPTION,
+        style_caption=STYLE,
+        seed=SEED,
+    ), path)
+
+def narrate_in_reference_voice(text, ref, out):
+    save(SamplingRequest(text=text, ref_wav=ref, style_caption=STYLE, seed=SEED), out)
+
+reference_voice = cfg["ref"]
+ensure_reference_voice(reference_voice)
 
 for line in sys.stdin:
     job = json.loads(line)
     try:
-        save(SamplingRequest(text=job["text"], ref_wav=ref, style_caption=style, seed=1), job["out"])
+        narrate_in_reference_voice(job["text"], reference_voice, job["out"])
         answers.write(json.dumps({"ok": True}) + "\n")
     except Exception as e:
         answers.write(json.dumps({"error": str(e)[:300]}) + "\n")
 `;
 
-function startIrodori(dir: string, ref: string): IrodoriWorker {
-  const cfg = JSON.stringify({ model: IRODORI_MODEL, ref: resolve(ref), rate: SAMPLE_RATE });
+function startIrodoriWorker(dir: string, referenceVoiceFile: string): IrodoriWorker {
+  const cfg = JSON.stringify({ model: IRODORI_MODEL, ref: resolve(referenceVoiceFile), rate: SAMPLE_RATE });
   // The repository is not installed as a package, so Python must start in it to import irodori_tts.
   const p = spawn('uv', ['run', '--no-sync', 'python', '-c', IRODORI_WORKER, cfg], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
   const waiting: { resolve: () => void; reject: (e: Error) => void }[] = [];
