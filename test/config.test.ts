@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { configPath, explainHome, readConfig, setConfig, resetConfig, CONFIG_KEYS, ConfigError } from '../src/config.ts';
 import { renderDoc } from '../src/render.ts';
 
-const DEFAULTS = { open: true, theme: 'blueprint', mode: 'auto', style: '80', voice: 'say' };
+const DEFAULTS = { open: true, theme: 'blueprint', mode: 'auto', style: '80', voice: 'say', 'voice-name': '' };
 
 let home: string;
 let env: NodeJS.ProcessEnv;
