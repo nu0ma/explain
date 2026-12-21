@@ -12,7 +12,7 @@ Turn PRs, architectures, and incidents into diagrams and narrated walkthroughsâ€
 ![Output: Japanese](https://img.shields.io/badge/output-Japanese-BC002D)
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 
-https://github.com/user-attachments/assets/1b36b279-ffea-496c-b2ee-9e6c4d920ac0
+https://github.com/user-attachments/assets/5ce341ce-be0c-4943-a5d1-778b907c680d
 
 </div>
 
