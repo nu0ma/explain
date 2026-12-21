@@ -64,6 +64,7 @@ export interface EngineOptions {
 export const TTS_ENGINES: Readonly<Record<string, (o: EngineOptions) => TtsProvider>> = Object.freeze({
   say: sayProvider,
   irodori: (o: EngineOptions) => irodoriProvider({ dir: o.env.EXPLAIN_IRODORI_DIR, which: o.which, voice: resolveIrodoriVoice(o.voiceName, o.refDir) }),
+  'irodori-cpu': (o: EngineOptions) => irodoriProvider({ dir: o.env.EXPLAIN_IRODORI_DIR, which: o.which, voice: resolveIrodoriVoice(o.voiceName, o.refDir), device: 'cpu' }),
 });
 
 // off: no audio, captions only.
@@ -142,17 +143,17 @@ export function resolveIrodoriVoice(value: string | undefined, refDir: string): 
 
 const shortHash = (data: string | Buffer): string => createHash('sha1').update(data).digest('hex').slice(0, 12);
 
-function irodoriProvider({ dir, which, voice }: { dir: string | undefined; which: (cmd: string) => boolean; voice: IrodoriVoice }): TtsProvider {
+function irodoriProvider({ dir, which, voice, device }: { dir: string | undefined; which: (cmd: string) => boolean; voice: IrodoriVoice; device?: 'cpu' }): TtsProvider {
   if (!dir) throw new TtsError('Irodori-TTSで読み上げるには、環境変数EXPLAIN_IRODORI_DIRに、uv sync済みのIrodori-TTSのリポジトリを指定してください');
   if (!existsSync(join(dir, 'irodori_tts'))) throw new TtsError(`EXPLAIN_IRODORI_DIR（${dir}）にIrodori-TTSのリポジトリがありません`);
   if (!which('uv')) throw new TtsError('Irodori-TTSを動かすにはuvが必要です');
   let worker: IrodoriWorker | null = null;
   return {
-    name: 'irodori',
-    id: voice.id,
+    name: device ? `irodori-${device}` : 'irodori',
+    id: device ? `${voice.id}:${device}` : voice.id,
     concurrency: 1,
     synth: (text) => withTemp(async (file) => {
-      worker ??= startIrodoriWorker(dir, voice);
+      worker ??= startIrodoriWorker(dir, voice, device);
       await worker.request({ text: irodoriText(text), out: file });
       return readWav(readFileSync(file));
     }),
@@ -183,7 +184,7 @@ import torch, torchaudio
 from irodori_tts.inference_runtime import InferenceRuntime, RuntimeKey, SamplingRequest, download_hf_checkpoint
 
 cfg = json.loads(sys.argv[1])
-device = "mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu")
+device = cfg["device"] or ("mps" if torch.backends.mps.is_available() else ("cuda" if torch.cuda.is_available() else "cpu"))
 rt = InferenceRuntime.from_key(RuntimeKey(checkpoint=str(download_hf_checkpoint(cfg["model"])), model_device=device))
 STYLE = "落ち着いたナレーション。一定のペースで、明瞭に語る。"
 SEED = 1
@@ -224,8 +225,8 @@ for line in sys.stdin:
         answers.write(json.dumps({"error": str(e)[:300]}) + "\n")
 `;
 
-function startIrodoriWorker(dir: string, voice: IrodoriVoice): IrodoriWorker {
-  const cfg = JSON.stringify({ model: IRODORI_MODEL, ref: voice.referenceFile, caption: voice.caption, rate: SAMPLE_RATE });
+function startIrodoriWorker(dir: string, voice: IrodoriVoice, device: string | undefined): IrodoriWorker {
+  const cfg = JSON.stringify({ model: IRODORI_MODEL, ref: voice.referenceFile, caption: voice.caption, rate: SAMPLE_RATE, device: device ?? null });
   // The repository is not installed as a package, so Python must start in it to import irodori_tts.
   const p = spawn('uv', ['run', '--no-sync', 'python', '-c', IRODORI_WORKER, cfg], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
   const waiting: { resolve: () => void; reject: (e: Error) => void }[] = [];

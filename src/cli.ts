@@ -73,7 +73,7 @@ const USAGE = `explain ${VERSION} — Markdown の原稿から 1 ファイルの
                            [--template sheet|doc] [--style off|80|strict] [--mode auto|light|dark]
                            [--png] [--report json]
                                                      解説ページ（HTML）を作る。--watch は保存するたびに作り直してブラウザを再読み込みする
-  explain video  <file|->  [-o 出力先] [--voice say|irodori|off] [--voice-name 声] [--mp4] [--no-open]
+  explain video  <file|->  [-o 出力先] [--voice say|irodori|irodori-cpu|off] [--voice-name 声] [--mp4] [--no-open]
                            [--theme blueprint|shadcn|3b1b] [--mode auto|light|dark]
                                                      3b1b 風の解説動画の再生ページを作る（--mp4 で動画ファイルも保存）
   explain lint   <file|->  [--style off|80|strict] [--video]
@@ -164,8 +164,8 @@ Client -> Server: ACK
 - ナレーションに [名前] と書くと、カメラが同じ名前の要素に寄って強調し、字幕のその語が黄色になる。
 - となりあう場面に同じ名前のノードや参加者があると、前の位置から次の位置へなめらかに動く（場面をまたぐ変形）。
 - 部品で表せない図は html / svg ブロックで書く。要素に data-step="N" を付けると手順になり、data-key="名前" を付けると [名前] のカメラと場面をまたぐ変形の対象になる（explain help format）。
-- 音声：--voice say（既定。macOSのsayで読み上げる）| irodori（Irodori-TTS v5 Smallで読み上げる。環境変数EXPLAIN_IRODORI_DIRに、uv sync済みのIrodori-TTSのリポジトリを指定する）| off（字幕だけ）。
-- 声：--voice-name か explain config set voice-name で選ぶ。sayでは声の名前（Kyokoなど。指定しなければ日本語の声をKyoko、Eddy、Flo、Reedの順に探す）。irodoriでは、.wavで終わる値はその録音の声をまね、それ以外は「低めで落ち着いた男性の声」のような声の説明として扱う。
+- 音声：--voice say（既定。macOSのsayで読み上げる）| irodori（Irodori-TTS v5 Smallで読み上げる。環境変数EXPLAIN_IRODORI_DIRに、uv sync済みのIrodori-TTSのリポジトリを指定する）| irodori-cpu（irodoriをGPUがあってもCPUで動かす。音声はirodoriと別にキャッシュする）| off（字幕だけ）。
+- 声：--voice-name か explain config set voice-name で選ぶ。sayでは声の名前（Kyokoなど。指定しなければ日本語の声をKyoko、Eddy、Flo、Reedの順に探す）。irodoriとirodori-cpuでは、.wavで終わる値はその録音の声をまね、それ以外は「低めで落ち着いた男性の声」のような声の説明として扱う。
 - explain lint <file|-> --video は、音声を合成せずに explain video と同じ規則で原稿を検査する。
 - 出力先は ~/.explain/videos/。--mp4 で同じ名前の .mp4 も保存する（Chrome と ffmpeg が必要）。
 - ffmpeg があれば、再生ページに埋め込む音声を AAC に圧縮する（なければ WAV のまま）。

@@ -35,8 +35,8 @@ export const CONFIG_KEYS: Readonly<Record<ConfigKey, ConfigSpec>> = Object.freez
   theme: { type: 'enum', choices: CHOICES.theme, default: 'blueprint', label: '既定のテーマ' },
   mode: { type: 'enum', choices: CHOICES.mode, default: 'auto', label: '既定の配色' },
   style: { type: 'enum', choices: CHOICES.style, default: '80', label: 'STE 検査の厳しさ' },
-  voice: { type: 'enum', choices: VOICES, default: 'say', label: '動画のナレーションの読み上げ方（say：macOSのsay、irodori：Irodori-TTS v5 Small、off：字幕だけ）' },
-  'voice-name': { type: 'string', default: '', label: '声。sayでは声の名前（Kyokoなど）。irodoriでは.wavの録音か、声の説明。空なら読み上げ方ごとの既定の声' },
+  voice: { type: 'enum', choices: VOICES, default: 'say', label: '動画のナレーションの読み上げ方（say：macOSのsay、irodori：Irodori-TTS v5 Small、irodori-cpu：Irodori-TTS v5 SmallをCPUで動かす、off：字幕だけ）' },
+  'voice-name': { type: 'string', default: '', label: '声。sayでは声の名前（Kyokoなど）。irodoriとirodori-cpuでは.wavの録音か、声の説明。空なら読み上げ方ごとの既定の声' },
 });
 
 export function isConfigKey(key: string): key is ConfigKey {

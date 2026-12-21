@@ -169,6 +169,15 @@ test('pickProvider: irodoriはリポジトリとuvがあるときだけ使え、
   assert.match(p?.id ?? '', /^irodori:v5-small:caption:[0-9a-f]{12}$/);
 });
 
+test('pickProvider: irodori-cpuはirodoriと同じ声を使い、音声のキャッシュはirodoriと分ける', () => {
+  const repo = mkdtempSync(join(dir, 'irodori-'));
+  mkdirSync(join(repo, 'irodori_tts'));
+  const req = { which: () => true, env: { EXPLAIN_IRODORI_DIR: repo }, voiceName: '低めで落ち着いた男性の声。' };
+  const gpu = pickProvider('irodori', req);
+  const cpu = pickProvider('irodori-cpu', req);
+  assert.deepEqual({ name: cpu?.name, concurrency: cpu?.concurrency, id: cpu?.id }, { name: 'irodori-cpu', concurrency: 1, id: `${gpu?.id}:cpu` });
+});
+
 test('resolveIrodoriVoice: .wav は録音の声をまね、それ以外は声の説明から参照音声を作る。声が変わると id も変わる', () => {
   const refDir = mkdtempSync(join(dir, 'irodori-ref-'));
   const wavFile = join(refDir, 'me.WAV');
@@ -211,7 +220,7 @@ test('pickProvider: sayで声の名前を指定すると、声の一覧を取ら
 });
 
 test('pickProvider: TTS_ENGINES にない読み上げ方はエラー', () => {
-  assert.throws(() => pickProvider('robot'), /読み上げ方「robot」はありません。選択肢：say \| irodori \| off/);
+  assert.throws(() => pickProvider('robot'), /読み上げ方「robot」はありません。選択肢：say \| irodori \| irodori-cpu \| off/);
 });
 
 test('pickProvider: 選んだ声をファイルに残し、次からは声の一覧を取らない。refresh で一覧を 1 回だけ取り直す', () => {
