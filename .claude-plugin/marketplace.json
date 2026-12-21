@@ -13,7 +13,7 @@
       "source": {
         "source": "github",
         "repo": "nu0ma/explain",
-        "sha": "ee3f78011f9dbe5cf29bae29551a67be50d60e42"
+        "sha": "5dc5bf519a121dac01c7419a1378f5d3e8eb6dec"
       },
       "description": "Explains something as a single-file explainer HTML page or a narrated explainer video (Japanese output)."
     }
